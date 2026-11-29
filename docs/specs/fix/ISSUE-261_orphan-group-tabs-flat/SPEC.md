@@ -24,7 +24,7 @@ v1.21.0 在 Dia 1.54.x 可用後，使用者發現側欄「分頁」區與 Dia �
 - 兩個 renderer 共用同一條規則：`displayGroupId = (tab.groupId > 0 && groupsMap.has(tab.groupId)) ? tab.groupId : -1`。
 - 平鋪列**不掛 `dataset.groupId`**。`dragDropManager`、`searchManager`、`tab/tabListeners` 都從 `dataset.groupId` 推論「這列屬於一個有標頭的真群組」；掛上去會讓拖曳位置計算與搜尋計數指向不存在的標頭。`tabRenderer` 的 `createTabElement` / `updateTabElement` 與 `otherWindowRenderer` 的 `createOtherWindowTabElement` 因此多收一個 `displayGroupId`（預設 `tab.groupId`，對外行為不變）。
 - `tabsCache` 仍存完整的 tab 物件（含真實 `groupId`），右鍵選單等既有邏輯不受影響。
-- 同一列在「群組未知 → 已知 → 又未知」之間切換時沿用快取元素，`updateTabElement` 負責加／刪 `dataset.groupId` 並由 `reconcileDOM` 搬到正確容器（Chrome race 的下一幀會自動歸位）。
+- 同一列在「群組未知 → 已知 → 又未知」之間切換時沿用快取元素，`updateTabElement` 負責加／刪 `dataset.groupId` 並由 `reconcileDOM` 搬到正確容器（Chrome race 的下一幀會自動歸位）。**只對主側欄成立**：`otherWindowRenderer` 本來就每次 render 清空所有快取並重建整個「其他視窗」區（已知群組分支亦然），平鋪分支沿用這個慣例，不做元素重用（review 補充）。
 
 排除的替代方案：
 
