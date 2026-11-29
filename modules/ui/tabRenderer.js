@@ -7,6 +7,7 @@ import { reconcileDOM } from '../utils/domUtils.js';
 import { initTabListeners, resetTabListeners as resetListeners } from './tab/tabListeners.js';
 import { buildSplitTabsMap, createSplitOrTabRenderer } from './tab/splitViewRenderer.js';
 import { getGroupMetaCache, buildSyntheticGroupView } from '../groupMetaCache.js';
+import { getBrowserInfo } from '../utils/browserCapabilities.js';
 
 /**
  * Module-level state for event delegation and render-cycle caching.
@@ -297,11 +298,20 @@ export function createTabElement(tab, { onAddToGroupClick, displayGroupId = tab.
 /**
  * @param {chrome.tabs.Tab[]} tabs current-window tabs in index order
  * @param {chrome.tabGroups.TabGroup[]} groups groups the browser reports for this window
- * @param {{ onAddToGroupClick: Function, groupMeta?: object }} options
+ * @param {{ onAddToGroupClick: Function, groupMeta?: object, synthesizeHiddenGroups?: boolean }} options
  *   groupMeta (ISSUE-263): title/color cache + local collapse state for groups
  *   the browser hides; defaults to the chrome.storage-backed instance.
+ *   synthesizeHiddenGroups: draw a synthetic header for a group missing from
+ *   `groups`. Default: every brand except Google Chrome — Chrome never hides a
+ *   group, it only lacks one for the frame in which it was created between the
+ *   two queries behind a render, and that frame keeps #262's flat rendering
+ *   instead of flashing a pinned-group header.
  */
-export function renderTabsAndGroups(tabs, groups, { onAddToGroupClick, groupMeta = getGroupMetaCache() }) {
+export function renderTabsAndGroups(tabs, groups, {
+    onAddToGroupClick,
+    groupMeta = getGroupMetaCache(),
+    synthesizeHiddenGroups = !getBrowserInfo().isGoogleChrome,
+}) {
     initTabListeners(tabListContainer, {
         getTabsCache: () => tabsCache,
         getAddToGroupCallback: () => currentAddToGroupCallback,
@@ -344,7 +354,7 @@ export function renderTabsAndGroups(tabs, groups, { onAddToGroupClick, groupMeta
     // (ISSUE-263) and its row carries dataset.syntheticGroupId instead of
     // dataset.groupId, which drag/drop and search read as "a real group".
     const knownGroupIdFor = (tab) => (tab.groupId > 0 && groupsMap.has(tab.groupId)) ? tab.groupId : -1;
-    const syntheticGroupIdFor = (tab) => (tab.groupId > 0 && !groupsMap.has(tab.groupId)) ? tab.groupId : -1;
+    const syntheticGroupIdFor = (tab) => (synthesizeHiddenGroups && tab.groupId > 0 && !groupsMap.has(tab.groupId)) ? tab.groupId : -1;
 
     // Helper to get or create tab element
     const getOrCreateTabElement = (tab) => {
@@ -375,6 +385,11 @@ export function renderTabsAndGroups(tabs, groups, { onAddToGroupClick, groupMeta
 
         if (tab.groupId > 0) {
             const group = groupsMap.get(tab.groupId);
+            if (!group && !synthesizeHiddenGroups) {
+                // Google Chrome race frame (#262): plain top-level row, real header next frame.
+                renderSplitOrTab(tab, topLevelChildren);
+                continue;
+            }
             // Optimization: Use pre-grouped tabs
             const tabsInThisGroup = tabsByGroup.get(tab.groupId) || [];
             // Group the browser does not report → rebuild it from membership (ISSUE-263).

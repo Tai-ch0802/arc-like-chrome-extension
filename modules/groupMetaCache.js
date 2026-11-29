@@ -98,10 +98,11 @@ const validSessionEntry = (e) => isPlainObject(e) && typeof e.title === 'string'
 const sameUrls = (a, b) => a.length === b.length && a.every((u, i) => u === b[i]);
 const sameSessionEntry = (a, b) => a.title === b.title && a.color === b.color && sameUrls(a.urls, b.urls);
 
-function bestMatch(entries, urlSet) {
+function bestMatch(entries, urlSet, exclude = null) {
     let best = null;
     let bestScore = 0;
     for (const e of entries) {
+        if (exclude && exclude.has(e)) continue;
         const score = jaccard(urlSet, new Set(e.urls));
         if (score > bestScore) { best = e; bestScore = score; }
     }
@@ -192,13 +193,25 @@ export function createGroupMetaCache({ session, local, now = () => Date.now(), p
             await safeSet(session, SESSION_KEY, sessionMap);
         }
 
+        // Collapse state of synthetic groups no tab references any more.
+        let collapsedChanged = false;
+        for (const id of Object.keys(collapsed)) {
+            if (!members.has(Number(id))) { delete collapsed[id]; collapsedChanged = true; }
+        }
+        if (collapsedChanged) await safeSet(session, COLLAPSED_KEY, collapsed);
+
         if (!persistFingerprints) return;
 
         let localChanged = false;
+        // An entry claimed by one group in this round is not offered to the next:
+        // two groups with overlapping member URLs (same site twice) must each keep
+        // their own title instead of overwriting the same entry.
+        const claimed = new Set();
         for (const g of groups || []) {
             const entry = g && next[g.id];
             if (!entry || !entry.title || entry.urls.length === 0) continue; // nothing recoverable
-            const match = bestMatch(localList, new Set(entry.urls));
+            const match = bestMatch(localList, new Set(entry.urls), claimed);
+            if (match) claimed.add(match);
             if (match) {
                 if (match.title !== entry.title || match.color !== entry.color || !sameUrls(match.urls, entry.urls)) {
                     match.title = entry.title;
@@ -208,7 +221,9 @@ export function createGroupMetaCache({ session, local, now = () => Date.now(), p
                     localChanged = true;
                 }
             } else {
-                localList.push({ title: entry.title, color: entry.color, urls: [...entry.urls], updatedAt: now() });
+                const fresh = { title: entry.title, color: entry.color, urls: [...entry.urls], updatedAt: now() };
+                localList.push(fresh);
+                claimed.add(fresh);
                 localChanged = true;
             }
         }

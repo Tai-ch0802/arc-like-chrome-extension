@@ -33,7 +33,8 @@
    - `dragDropManager`：合成標頭不可拖（`.tab-group-header:not(.is-synthetic)`）、合成內容區不建 Sortable（`.tab-group-content:not(.is-synthetic)`），`getNextDraggable` 略過合成標頭但會進入其內容區找下一個分頁；`handleDragAdd` 對沒有 `dataset.groupId` 的標頭直接返回。**代價**：合成群組裡的列完全不能拖（含拖到書籤區建書籤，#262 平鋪時可以）；列上的「加入書籤」按鈕仍可用。
    - `tab/tabListeners`：點擊合成標頭只切換 DOM 並寫本地摺疊狀態，不呼叫 `api.updateTabGroup`。
    - `searchManager`：主列表照 `tabsCache` 的真實 `groupId` 計數（不變）；其他視窗與 DOM fallback 改讀 `dataset.groupId ?? dataset.syntheticGroupId`。合成標頭登記在既有的 header cache（鍵為真實 groupId），搜尋展開／隱藏與 tag 查詢的整批隱藏不需另寫。
-5. **Chrome 不受影響**：`tabGroups.query` 在 Chrome 永遠可用，只有群組在兩次查詢之間建立的那一幀會短暫畫出合成標頭，下一幀換成真標頭（元素沿用快取）。
+5. **Google Chrome 不畫合成標頭**（review 後調整）：兩個 renderer 多一個 `synthesizeHiddenGroups` 選項，預設 `!getBrowserInfo().isGoogleChrome`。Chrome 永遠回報群組，唯一的「查不到」是群組在兩次查詢之間建立的那一幀，該幀維持 #262 的平鋪，不閃釘選標頭；其他品牌（Dia、Edge、Brave…）才合成。
+6. **右鍵選單**：分頁右鍵選單沒有「加入／移出群組」項目，唯一與群組相關的是「一律將此網站分組」（建立路由規則，且受 ISSUE-257 能力旗標守門），合成群組內的分頁不會觸發對隱藏群組的 `tabs.group / ungroup`。
 
 排除的替代方案：
 
@@ -42,6 +43,11 @@
 - **書籤鏡射當標題來源**：實測零事件，不是即時鏡射。
 - **只用 `storage.session` 快取**：Dia 重啟後 id 重編，所有釘選群組都會退回退路標題；指紋快取讓標題跨重啟存活。
 - **在 apiManager 改寫 `groupId`**：#261 已排除（污染 `tabsCache` 與路由／生命週期判斷）。
+
+## 風險
+
+- **指紋碰撞**：兩個成員網址高度重疊的群組（同一網站的兩組）會比對到同一筆 `groupMetaByFingerprint`。`observe` 在同一輪內不會把已被某群組認領的 entry 再給下一個群組（各自建自己的 entry），但跨輪仍可能互相覆寫標題；重啟後 `resolve` 也可能拿到另一組的標題。極端情境，接受。
+- `syntheticGroupCollapsed` 由 `observe` 清掉沒有任何分頁引用的 id，不會只增不減。
 
 ## 影響面
 
@@ -74,5 +80,5 @@ make && make release
 - [x] `groups` 不含某群組而分頁帶該 `groupId` 時，主側欄與其他視窗都畫出「合成標頭 + 成員」，成員依 index，標頭與列無 `dataset.groupId`。（unit：`syntheticGroupHeaders.test.mjs`）
 - [x] 同一 session 內群組被 pin 後，標頭顯示 pin 前快取的標題與顏色；session 快取缺席時以成員 URL 指紋找回；都沒有時顯示共同網域或「釘選群組」。（unit：`groupMetaCache.test.mjs` + renderer 測試；Dia 真機見最後一項）
 - [x] 合成標頭可摺疊，狀態存本地，不呼叫 `tabGroups.update`；拖放不會對合成群組呼叫群組 API。（unit 驗證點擊路徑；拖放以選擇器排除，`tab_dragging` E2E 綠）
-- [x] `groups` 含該群組時渲染結果與 #262 相同；上述 Chrome E2E 全綠。
+- [x] `groups` 含該群組時渲染結果與 #262 相同；Google Chrome 上群組未知時維持 #262 的平鋪（unit 以品牌 override 驗證）；上述 Chrome E2E 全綠。
 - [ ] 使用者在 Dia 正式 profile 確認釘選群組有階層與標題（unpin 再 pin 一次後標題出現；重啟 Dia 後標題仍在）。

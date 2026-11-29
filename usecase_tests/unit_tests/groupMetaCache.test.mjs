@@ -145,6 +145,16 @@ describe('resolve by fingerprint (after restart, ids reassigned)', () => {
         expect(local.data[LOCAL_KEY][0]).toMatchObject({ title: 'Work renamed', color: 'blue', urls: ['https://a.com/', 'https://b.com/'] });
     });
 
+    it('two groups with the same member urls in one round keep separate entries instead of overwriting each other', async () => {
+        const { cache, local } = await makeCache();
+        const urls = (ids) => ids.map(id => tab(id, id < 10 ? 1 : 2, 'https://same-site.com/page'));
+        await cache.observe([group(1, 'Alpha', 'blue'), group(2, 'Beta', 'green')], [...urls([1]), ...urls([11])]);
+        expect(local.data[LOCAL_KEY].map(e => e.title).sort()).toEqual(['Alpha', 'Beta']);
+        // Next round, same picture: still two entries, titles intact.
+        await cache.observe([group(1, 'Alpha', 'blue'), group(2, 'Beta', 'green')], [...urls([1]), ...urls([11])]);
+        expect(local.data[LOCAL_KEY].map(e => e.title).sort()).toEqual(['Alpha', 'Beta']);
+    });
+
     it('caps the local list at MAX_LOCAL_ENTRIES, dropping the least recently updated', async () => {
         const { cache, local } = await makeCache();
         for (let i = 0; i < MAX_LOCAL_ENTRIES + 5; i++) {
@@ -215,6 +225,18 @@ describe('collapsed state for synthetic groups', () => {
         const reloaded = createGroupMetaCache({ session, local, now: () => 1 });
         await reloaded.load();
         expect(reloaded.isCollapsed(8)).toBe(true);
+    });
+});
+
+describe('collapsed state housekeeping', () => {
+    it('observe() drops collapsed ids that no tab references any more', async () => {
+        const { cache, session } = await makeCache();
+        await cache.setCollapsed(5, true);
+        await cache.setCollapsed(6, true);
+        await cache.observe([], [tab(1, 5, 'https://a.com/')]); // group 6 gone, 5 still has a member
+        expect(cache.isCollapsed(5)).toBe(true);
+        expect(cache.isCollapsed(6)).toBe(false);
+        expect(session.data[COLLAPSED_KEY]).toEqual({ 5: true });
     });
 });
 

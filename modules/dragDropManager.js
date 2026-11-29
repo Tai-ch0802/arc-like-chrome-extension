@@ -127,8 +127,9 @@ async function handleDragAdd(evt, updateTabList) {
     // We should NOT call moveItem afterwards as it causes race conditions/crashes.
     if (to.classList.contains('tab-group-content')) {
         const header = to.previousElementSibling;
-        const targetGroupId = parseInt(header && header.dataset.groupId, 10);
-        if (isNaN(targetGroupId)) return; // synthetic group: no real group to join
+        if (!header || !header.dataset.groupId) return; // synthetic group (ISSUE-263): no real group to join
+        const targetGroupId = parseInt(header.dataset.groupId, 10);
+        if (isNaN(targetGroupId)) return;
         await api.groupTabs(tabIdsToMove, targetGroupId);
         // No moveItem call - groupTabs handles positioning
     } else if (to.id === 'tab-list') {

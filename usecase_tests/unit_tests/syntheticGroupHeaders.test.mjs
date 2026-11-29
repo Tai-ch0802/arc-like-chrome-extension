@@ -15,6 +15,12 @@
 import './sidePanelDomFixture.js'; // must come first: sets up DOM + chrome stub
 import * as tabRenderer from '../../modules/ui/tabRenderer.js';
 import * as otherWindowRenderer from '../../modules/ui/otherWindowRenderer.js';
+import { setBrowserInfoOverride } from '../../modules/utils/browserCapabilities.js';
+
+// jsdom has no navigator.userAgentData, which parseBrowserInfo reads as Google
+// Chrome; the synthetic path is for every other brand, so pin a Dia-like one.
+const DIA = { isGoogleChrome: false, brand: 'Chromium', majorVersion: 156 };
+const CHROME = { isGoogleChrome: true, brand: 'Google Chrome', majorVersion: 156 };
 
 function fakeTab(id, index, groupId, extra = {}) {
     return {
@@ -52,11 +58,49 @@ const render = (tabs, groups, groupMeta = fakeMeta()) =>
     tabRenderer.renderTabsAndGroups(tabs, groups, { onAddToGroupClick: noop, groupMeta });
 
 beforeEach(() => {
+    setBrowserInfoOverride(DIA);
     tabRenderer.resetTabListeners();
     otherWindowRenderer.resetOtherWindowCaches();
     list().innerHTML = '';
     document.getElementById('other-windows-list').innerHTML = '';
     globalThis.chrome.tabGroups.update = jest.fn(async () => ({}));
+});
+
+afterAll(() => setBrowserInfoOverride(null));
+
+describe('Google Chrome keeps the #262 flat rendering for the one-frame creation race', () => {
+    beforeEach(() => setBrowserInfoOverride(CHROME));
+
+    it('main list: unknown-group tabs are plain top-level rows, no synthetic header, no synthetic dataset', () => {
+        const meta = fakeMeta();
+        render([fakeTab(1, 0, 2), fakeTab(2, 1, -1), fakeTab(3, 2, 2)], [], meta);
+        expect(headers().length).toBe(0);
+        expect(rowIds(list())).toEqual([1, 2, 3]);
+        for (const row of list().querySelectorAll('.tab-item')) {
+            expect(row.parentElement).toBe(list());
+            expect(row.dataset.groupId).toBeUndefined();
+            expect(row.dataset.syntheticGroupId).toBeUndefined();
+        }
+        expect(meta.resolve).not.toHaveBeenCalled();
+    });
+
+    it('other windows: same, flat inside the folder', () => {
+        const otherWindow = (tabs) => ({ id: 20, type: 'normal', tabs: tabs.map(t => ({ ...t, windowId: 20 })) });
+        otherWindowRenderer.renderOtherWindowsSection([otherWindow([fakeTab(1, 0, 5), fakeTab(2, 1, 5)])], 10, [], { groupMeta: fakeMeta() });
+        const folder = document.querySelector('#other-windows-list .folder-content');
+        expect(folder.querySelectorAll('.tab-group-header').length).toBe(0);
+        expect(rowIds(folder)).toEqual([1, 2]);
+        for (const row of folder.querySelectorAll('.tab-item')) {
+            expect(row.parentElement).toBe(folder);
+            expect(row.dataset.syntheticGroupId).toBeUndefined();
+        }
+    });
+
+    it('an explicit synthesizeHiddenGroups:true still synthesizes (option overrides the brand default)', () => {
+        tabRenderer.renderTabsAndGroups([fakeTab(1, 0, 2)], [], { onAddToGroupClick: noop, groupMeta: fakeMeta(), synthesizeHiddenGroups: true });
+        expect(headers().length).toBe(1);
+        expect(headers()[0].classList.contains('is-synthetic')).toBe(true);
+    });
 });
 
 describe('renderTabsAndGroups — groups the browser hides (Dia pinned groups)', () => {

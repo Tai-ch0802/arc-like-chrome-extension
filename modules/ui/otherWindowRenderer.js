@@ -9,6 +9,7 @@ import { EDIT_ICON_SVG, PIN_ICON_SVG, renderIcon } from '../icons.js';
 import { otherWindowsList } from './elements.js';
 import { GROUP_COLORS, hexToRgba } from './groupColors.js';
 import { getGroupMetaCache, buildSyntheticGroupView } from '../groupMetaCache.js';
+import { getBrowserInfo } from '../utils/browserCapabilities.js';
 
 /** @type {Map<number, chrome.tabs.Tab>} Cache of tab objects for other windows */
 let otherTabsCache = new Map();
@@ -156,10 +157,16 @@ function createOtherWindowTabElement(tab, displayGroupId = tab.groupId, syntheti
  * @param {Array} otherWindows - Array of window objects with tabs
  * @param {number} currentWindowId - ID of the current window
  * @param {Array} allGroups - Array of all tab groups across all windows
- * @param {{ groupMeta?: object }} [options] groupMeta (ISSUE-263): title/color cache +
- *   local collapse state for groups the browser hides; defaults to the storage-backed instance.
+ * @param {{ groupMeta?: object, synthesizeHiddenGroups?: boolean }} [options]
+ *   groupMeta (ISSUE-263): title/color cache + local collapse state for groups the
+ *   browser hides; defaults to the storage-backed instance. synthesizeHiddenGroups:
+ *   same rule as tabRenderer — off on Google Chrome, whose only "missing group" is
+ *   the one-frame creation race, kept flat as in #262.
  */
-export function renderOtherWindowsSection(otherWindows, currentWindowId, allGroups = [], { groupMeta = getGroupMetaCache() } = {}) {
+export function renderOtherWindowsSection(otherWindows, currentWindowId, allGroups = [], {
+    groupMeta = getGroupMetaCache(),
+    synthesizeHiddenGroups = !getBrowserInfo().isGoogleChrome,
+} = {}) {
     if (!otherWindowsList) return;
 
     // Filter out: current window, non-normal windows (popup/devtools/app — e.g. the
@@ -288,6 +295,14 @@ export function renderOtherWindowsSection(otherWindows, currentWindowId, allGrou
 
             if (tab.groupId > 0) {
                 const group = groupsMap.get(tab.groupId);
+                if (!group && !synthesizeHiddenGroups) {
+                    // Google Chrome race frame (#262): flat row inside the folder, no dataset.groupId.
+                    const tabElement = createOtherWindowTabElement(tab, -1);
+                    otherTabElementsCache.set(tab.id, tabElement);
+                    folderContent.appendChild(tabElement);
+                    renderedTabIds.add(tab.id);
+                    continue;
+                }
                 // Optimization: Use pre-grouped tabs
                 const tabsInThisGroup = tabsByGroup.get(tab.groupId) || [];
                 // Group missing from `allGroups` (Dia pinned group — hidden from the
