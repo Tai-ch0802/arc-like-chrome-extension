@@ -224,9 +224,11 @@ export async function showContextMenu(x, y, tab, originElement) {
 
     // --- Cross-Window Single-Tab Move Option (BASE-031 FR-3.03) ---
     try {
+        // Query lightweight window headers (`populate: false`) so opening a right-click
+        // menu never serializes tab arrays across all windows (PR #266 review #6b).
         const [currentWin, allWins] = await Promise.all([
             api.getCurrentWindow().catch(() => null),
-            api.getAllWindowsWithTabs().catch(() => []),
+            api.getAllWindows().catch(() => []),
         ]);
         if (currentWin && Array.isArray(allWins)) {
             const tabWinId = typeof tab.windowId === 'number' ? tab.windowId : currentWin.id;

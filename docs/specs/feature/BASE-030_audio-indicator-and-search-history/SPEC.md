@@ -31,7 +31,7 @@
   - `removeQueryFromHistory(list, target)`：不分大小寫移除指定詞。
 - **儲存與隱私守門（`modules/searchHistoryStore.js`）**：
   - 存於 `chrome.storage.local.searchHistory`，訂閱 `storage.onChanged` 使 Sidepanel 與 Spotlight 即時同步。
-  - **無痕保護**：偵測 `inIncognitoContext` 或視窗 `incognito === true` 時採唯讀不寫入。
+  - **無痕保護**：偵測 `inIncognitoContext` 或視窗 `incognito === true` 時阻擋新關鍵字寫入（`recordSearchQuery` no-op），但仍允許使用者主動刪除單筆或清除全部既有歷史。因 Spotlight 彈窗跨視窗重用不重載（`ISSUE-162 A2`），`spotlight.js` 於 `chrome.storage.session.onChanged` 監聽 `spotlightOriginWindowId` 變更並呼叫 `setSearchHistoryIncognito` 即時更新（非同步查詢期間採 fail-closed 預設阻擋寫入）。
 - **防半截字 Commit 時機**：
   - Sidepanel：`#search-box` 按 `Enter`／`ArrowDown`，或搜尋非空時點擊／Enter 觸發 `#content-container` 內任一結果列。
   - Spotlight：`executeActive()` 執行結果動作前 `await recordSearchQuery(inputEl.value)`（確保在 `window.close()` 前寫入完成）。
@@ -41,7 +41,7 @@
 
 ### 3. 搜尋期間新開分頁豁免隱藏（Search New-Tab Exemption）
 - 於 `searchManager.js` 維護 `activeExemptQuery` 與 `exemptTabIds: Set<number>`（搭配 `modules/utils/searchUtils.js` 純函式或模組匯出輔助驗證）。
-- 當 `#search-box` 非空且處於關鍵字篩選模式（`filterPanelSections === true`）時，`sidepanel.js` 的 `chrome.tabs.onCreated` 呼叫 `search.notifyTabCreatedDuringSearch(tab.id)` 將新分頁加入 `exemptTabIds`；`tabs.onRemoved` 同步移除。
+- 當 `#search-box` 非空且處於關鍵字篩選模式（`filterPanelSections === true`）時，`sidepanel.js` 的 `chrome.tabs.onCreated` **僅針對所屬目前視窗**（`tab.windowId === resolvedMyWindowId`）呼叫 `search.notifyTabCreatedDuringSearch(tab.id)` 將新分頁加入 `exemptTabIds`（避免其他視窗開啟無關分頁時污染 `Other Windows` 篩選結果）；`tabs.onRemoved` 同步移除。
 - `filterTabItem` 對位於 `exemptTabIds` 的分頁回傳 `matches: true`（保持可見且不加假反白）。
 - 當使用者**清空搜尋框**或**變更搜尋框文字**（`trimmed !== activeExemptQuery`）時，立即清空 `exemptTabIds`，回歸正常關鍵字過濾。
 - 匯出 `getSearchExemptTabIds()` 供後續 `BASE-031`「釘選搜尋結果為新視窗」一併納入當前搜尋工作集。

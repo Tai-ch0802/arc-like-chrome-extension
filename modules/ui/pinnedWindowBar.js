@@ -97,7 +97,14 @@ export async function moveSingleTabToWindowFlow(tab, candidateWindows) {
     if (candidateWindows.length === 1) {
         targetWindowId = candidateWindows[0].id;
     } else {
-        const opts = buildWindowPickerOptions(candidateWindows);
+        // Hydrate tab counts lazily only when the multi-window picker actually opens (PR #266 review #6b)
+        let richCandidates = candidateWindows;
+        if (!Array.isArray(candidateWindows[0].tabs)) {
+            const populated = await api.getAllWindowsWithTabs().catch(() => []);
+            const byId = new Map(populated.map(w => [w.id, w]));
+            richCandidates = candidateWindows.map(w => byId.get(w.id) || w);
+        }
+        const opts = buildWindowPickerOptions(richCandidates);
         targetWindowId = await modal.showWindowPickerDialog(opts, {
             title: api.getMessage('ctxMoveTabToWindowTitle') || 'Move tab to window…',
         });
@@ -387,6 +394,7 @@ export async function initPinnedWindowUI({ clearSearch, onRefreshTabs } = {}) {
                 tabIds: msg.movedTabIds,
                 createdGroupId: msg.createdGroupId,
                 previousPinnedEntry: msg.previousPinnedEntry,
+                previousWorkspaceId: msg.previousWorkspaceId || null,
             }).catch(err => console.warn('[pinnedWindow] undo merge failed:', err));
         });
     });

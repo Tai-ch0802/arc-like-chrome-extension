@@ -105,7 +105,7 @@ key_files:
   - file_path: modules/searchManager.js
     description: "[功能] 搜尋過濾模組。多關鍵字(AND)+tag: 語法解析,過濾+<mark>反白+URL網域比對,覆蓋 tabs/其他視窗/bookmarks/readingList/newswire/archive 全區塊(BASE-025 補齊後兩者;共用 highlightTitleEl/clearTitleEl/setMatchedDomainEl helper,tab 路徑因 _refs 快取另行)。反白安全依據:highlightText 對每一段先 escapeHtml 才組 mark(BASE-017 的快訊反白禁令據此解除)。收合區塊有命中→search-reveal 疊加 class 蓋 display(不碰收合狀態機,清除搜尋自動復原)。監聽 sectionContentRerendered(archive/newswire 重繪後 dispatch)於查詢作用中 debounce 250ms 重跑——快訊即時 prepend 的新列才會被過濾(搜尋中 handleSearch 含書籤樹重繪,連續批次必須收斂)。BASE-030 整合搜尋期間新開分頁豁免隱藏（notifyTabCreatedDuringSearch / getSearchExemptTabIds，清空搜尋或變更關鍵字自動失效）。"
   - file_path: modules/searchHistoryStore.js
-    description: "[功能] 跨介面搜尋關鍵字歷史儲存層（BASE-030）。以 chrome.storage.local.searchHistory（LRU 上限 8 筆）搭配 storage.onChanged 即時同步 Sidepanel 與 Spotlight；無痕視窗唯讀不寫入。"
+    description: "[功能] 跨介面搜尋關鍵字歷史儲存層（BASE-030，createSearchHistoryStore DI）。以 chrome.storage.local.searchHistory（LRU 上限 8 筆）搭配 storage.onChanged 即時同步 Sidepanel 與 Spotlight；無痕視窗阻擋新關鍵字寫入（允許使用者手動刪除／清除既有歷史），Spotlight 切換 spotlightOriginWindowId 時經 setSearchHistoryIncognito 動態更新（解析期間 fail-closed）。"
   - file_path: modules/ui/searchHistoryUI.js
     description: "[UI] 共用最近搜尋關鍵字膠囊列元件（BASE-030）。掛載於 Sidepanel #search-history-bar 與 Spotlight #spotlight-history-bar，支援點擊快速重搜、單筆移除、全部清除，並以 mousedown preventDefault 防失焦吞點擊。"
   - file_path: modules/utils/tabAudioUtils.js
@@ -115,9 +115,9 @@ key_files:
   - file_path: modules/window/pinnedWindowLogic.js
     description: "[視窗][純函式] 釘選搜尋視窗與視窗整併決策核心（BASE-031）。selectPinWorkingSetTabs（排除原生 pinned 分頁、自動納入 Split View 夥伴、驗證原視窗剩餘分頁 >=1）、resolveMergeTarget（原視窗優先 → 唯一他窗直併 → 多窗挑選 → 末窗就地轉正，嚴格隔離 incognito 邊界）、sanitizePinnedGroupTitle、formatWindowPickerLabel。零 DOM/chrome 依賴。"
   - file_path: modules/window/pinnedWindowStore.js
-    description: "[視窗] 釘選搜尋視窗儲存層（BASE-031）。於 chrome.storage.local.pinnedSearchWindows 以串行化 read-modify-write（mutatePinnedWindows）維護 windowId -> {query, originWindowId, createdAt}，搭配 storage.onChanged 即時同步多視窗 Sidepanel 與背景 SW。"
+    description: "[視窗] 釘選搜尋視窗儲存層（BASE-031，createPinnedWindowStore DI）。於 chrome.storage.session.pinnedSearchWindows 以串行化 read-modify-write（mutatePinnedWindows）維護 windowId -> {query, originWindowId, createdAt}（耐 SW 休眠重啟、瀏覽器重啟自動歸零防回收 windowId 碰撞），搭配 storage.onChanged 即時同步多視窗 Sidepanel 與背景 SW。"
   - file_path: modules/window/pinnedWindowService.js
-    description: "[SW] 跨視窗拆窗與合併原子協調服務（BASE-031，僅 background 執行）。處理 pinnedWindow:extract（windows.create({tabId}) + tabs.move 零重載拆窗）、pinnedWindow:merge（先保護 Workspace 解綁 → 無損搬移分頁 → 預設自動收攏為同名 Tab Group → 廣播 pinnedWindow:merged 予存活目標視窗顯示 Undo Toast，避免來源視窗關閉時 renderer 終止中斷後續分組）、pinnedWindow:undoMerge。"
+    description: "[SW] 跨視窗拆窗與合併原子協調服務（BASE-031，僅 background 執行）。處理 pinnedWindow:extract（windows.create({tabId}) + tabs.move 零重載拆窗）、pinnedWindow:merge（驗證 incognito 邊界 → 先無損搬移分頁、成功後才清除 Workspace 綁定與釘選標記 → 預設自動收攏為同名 Tab Group → 廣播 pinnedWindow:merged 予存活目標視窗顯示 Undo Toast，避免來源視窗關閉時 renderer 終止中斷後續分組）、pinnedWindow:undoMerge（還原釘選標記或原 Workspace 綁定）。"
   - file_path: modules/ui/pinnedWindowBar.js
     description: "[UI] 釘選搜尋視窗介面控制器（BASE-031）。管理搜尋狀態列 #pin-search-window-btn、釘選視窗頂部橫幅 #pinned-window-bar（一鍵合併回原視窗、下拉選擇不分組或指定視窗、解除釘選標記）、Other Windows 整窗收入與單頁跨窗搬移動線，以及接收 pinnedWindow:merged 顯示 10 秒可復原 Toast。"
   - file_path: modules/readingListManager.js

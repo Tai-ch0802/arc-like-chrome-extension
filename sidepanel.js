@@ -52,12 +52,16 @@ const PANEL_ACTION_HANDLERS = {
     },
 };
 
-// 本 panel 所屬視窗 id:消費轉送動作前必須先知道「我是誰」(定址守門用)。
+// 本 panel 所屬視窗 id:消費轉送動作與搜尋豁免過濾前必須先知道「我是誰」(定址守門用)。
+let resolvedMyWindowId = null;
 let myWindowIdPromise = null;
 function getMyWindowId() {
     if (!myWindowIdPromise) {
         myWindowIdPromise = chrome.windows.getCurrent()
-            .then(w => w.id)
+            .then(w => {
+                resolvedMyWindowId = w && typeof w.id === 'number' ? w.id : null;
+                return resolvedMyWindowId;
+            })
             .catch(() => null);
     }
     return myWindowIdPromise;
@@ -134,8 +138,11 @@ async function updateTabList() {
         api.getAllWindowsWithTabs(),
         api.getAllTabGroups()
     ]);
+    resolvedMyWindowId = currentWindow.id;
     ui.renderTabsAndGroups(tabs, groups, { onAddToGroupClick: handleAddToGroupClick });
-    ui.renderOtherWindowsSection(allWindows, currentWindow.id, allGroups);
+    ui.renderOtherWindowsSection(allWindows, currentWindow.id, allGroups, {
+        currentWindowIncognito: Boolean(currentWindow.incognito),
+    });
     // 觸發搜尋以套用當前的過濾狀態
     search.handleSearch();
     dragDrop.initializeTabSortable(updateTabList);
@@ -233,7 +240,8 @@ async function initialize() {
         state.initNewswireVisibility(), // Load Newswire visibility state (BASE-016)
         state.initTabGroupingAvailability(), // ISSUE-257: tab groups unusable on Dia → hide grouping UI
         initSearchHistory(), // BASE-030: shared recent search keywords
-        initPinnedWindows() // BASE-031: pinned search window metadata before first updateTabList
+        initPinnedWindows(), // BASE-031: pinned search window metadata before first updateTabList
+        getMyWindowId() // Resolve own windowId before registering global tabs.onCreated listener
     ]);
 
     // ISSUE-257: a capability flag flipped (apiManager's guard observed a
@@ -387,7 +395,9 @@ function addEventListeners() {
     const debouncedBuildBookmarkCache = debounce(state.buildBookmarkCache, 250);
 
     chrome.tabs.onCreated.addListener((tab) => {
-        if (tab && typeof tab.id === 'number') {
+        // `tabs.onCreated` fires across ALL windows; only exempt tabs opened in
+        // THIS sidepanel's window so unrelated tabs in Other Windows stay filtered (PR #266 review #6a).
+        if (tab && typeof tab.id === 'number' && resolvedMyWindowId !== null && tab.windowId === resolvedMyWindowId) {
             search.notifyTabCreatedDuringSearch(tab.id);
         }
         updateTabList();

@@ -2,7 +2,7 @@
 
 | Attribute | Details |
 | :--- | :--- |
-| **Version** | v1.0 |
+| **Version** | v1.1 |
 | **Status** | Approved |
 | **Author** | Antigravity |
 | **Reviewers** | Tai |
@@ -51,7 +51,7 @@
 - **FR-1.04 (Event)**: 當使用者點擊「釘選為視窗」時，系統必須：
   1. 將當前關鍵字寫入共用搜尋歷史（`recordSearchQuery`）。
   2. 以工作集第一個分頁呼叫 `chrome.windows.create({ tabId, focused: true })` 建立新視窗（不產生多餘空白 New Tab、不重新載入網頁），再將其餘分頁依原索引順序以 `chrome.tabs.move` 搬入新視窗。
-  3. 於 `chrome.storage.local.pinnedSearchWindows` 記錄 `{ [newWindowId]: { query, originWindowId, createdAt } }`。
+  3. 於 `chrome.storage.session.pinnedSearchWindows` 記錄 `{ [newWindowId]: { query, originWindowId, createdAt } }`（session-scoped：耐 MV3 SW 休眠重啟，並於瀏覽器重啟時自動歸零，避免回收再利用的 `windowId` 與舊紀錄碰撞）。
   4. Best-effort 嘗試開啟新視窗之 Side Panel（失敗靜默降級，不阻斷搬移）。
   5. 自動清空原視窗 `#search-box` 恢復完整列表，並於原視窗顯示 10 秒可復原 Toast（「已將『{query}』的 N 個分頁釘選為新視窗」＋「復原」）。
 
@@ -81,7 +81,7 @@
 
 - **FR-4.01 (Event)**: 釘選拆窗（FR-1.04）與整窗合併（FR-2.02 / FR-3.02）完成後，聚焦視窗之 Side Panel 必須顯示 10 秒 Undo Toast（`claimUndo`）：
   - 拆窗之「復原」：將新視窗分頁搬回原視窗並清除釘選紀錄。
-  - 合併之「復原」：將剛搬入的那批分頁（若建了群組則先退群）重新拆回獨立視窗並還原 `pinnedSearchWindows` 紀錄。
+  - 合併之「復原」：將剛搬入的那批分頁（若建了群組則先退群）重新拆回獨立視窗，並還原 `pinnedSearchWindows` 紀錄（或還原被合併一般視窗原有的 Workspace 綁定）。
 - **FR-4.02 (Unwanted — Workspace 自動重綁防護)**: 背景 `workspaceLifecycle.js` 的 `rebindOnce()` 在掃描未綁定視窗時，**不得**將存在於 `pinnedSearchWindows` 的視窗自動綁定至任何休眠 Workspace。
 - **FR-4.03 (Event)**: `chrome.windows.onRemoved` 觸發或擴充功能啟動時，必須自動清理 `pinnedSearchWindows` 中已不存在的過期 `windowId`。
 - **FR-4.04**: 所有新增 UI 文案同步寫入 `_locales` 14 國語系。
@@ -160,16 +160,16 @@ flowchart LR
 
 ## 6. Non-Functional Requirements
 
-- **零網頁重載（Zero-Reload Tab Move）**：全程使用 `chrome.windows.create({ tabId })` 與 `chrome.tabs.move`，確保網頁內表單狀態、影片播放進度、WebSocket 連線與 `linkedTabs` 書籤關聯 `tabId` 100% 保持不斷線。
+- **零網頁重載與群組重整語意（Zero-Reload Tab Move & Group Semantics）**：全程使用 `chrome.windows.create({ tabId })` 與 `chrome.tabs.move`，確保網頁內表單狀態、影片播放進度、WebSocket 連線與 `linkedTabs` 書籤關聯 `tabId` 100% 保持不斷線。依 Chrome API 行為，跨視窗搬移分頁時會脫離原視窗既有 Tab Group（在新視窗呈現為乾淨工作集），並於合併回目標視窗時依 FR-2.03 統一收攏至以搜尋關鍵字命名的新 Tab Group。
 - **Permissions**：不新增任何 `manifest.json` 權限。
 - **Browser Compatibility（Dia 相容）**：當 `isTabGroupingAvailable() === false` 時，FR-2.03 自動降級為純搬移分頁（不嘗試建立群組），且橫幅 `[▾]` 隱藏分組相關子項。
-- **Workspace Snapshot Safety**：整併一個已綁定 Workspace 的一般視窗前，必須先 `setActiveWorkspace(sourceWindowId, null)` 解除綁定再搬移分頁，防止搬空過程觸發空快照或殘缺快照覆寫。
+- **Workspace Snapshot & Merge Safety**：整併來源視窗時，先驗證來源與目標視窗皆存活且 `incognito` 屬性一致，於 `chrome.tabs.move` 成功完成後立即解除來源視窗之 Workspace 綁定與釘選標記（避免搬移失敗時提前遺失狀態，且遠早於 2 秒去抖快照計時器；`windows.onRemoved` 亦同步取消計時器）。
 
 ## 7. Out of Scope
 
-- **`pinnedSearchWindows` 跨裝置雲端同步**：瀏覽器 `windowId` 為本機當次執行期暫態整數，跨裝置無意義，僅存 `chrome.storage.local`。
+- **`pinnedSearchWindows` 跨工作階段或跨裝置持久化**：瀏覽器 `windowId` 為單次執行期暫態整數（重啟會回收重編），故存於 `chrome.storage.session`，不跨重啟或跨裝置同步。
 - **跨視窗拖放（SortableJS 跨 `.window-folder` 拖曳）**：`Other Windows` 目前設計為收合式清單，本案以明確按鈕與右鍵選單提供確定性跨視窗搬移，不改動 SortableJS 容器拓撲以免引入拖放迴歸。
-- **無痕視窗與一般視窗互併**：Chrome API 原生禁止跨 `incognito` 邊界 `tabs.move`，UI 自動過濾僅列出相同 `incognito` 屬性之目標視窗。
+- **無痕視窗與一般視窗互併**：Chrome API 原生禁止跨 `incognito` 邊界 `tabs.move`，UI 與 SW 皆嚴格過濾／攔截僅允許相同 `incognito` 屬性之視窗互併。
 
 ---
 
@@ -178,3 +178,4 @@ flowchart LR
 | Version | Date | Author | Changes |
 |---------|------|--------|---------|
 | v1.0 | 2026-11-30 | Antigravity | Initial draft（依使用者確認之 5 項設計決策定稿，待 Gate 1 Review） |
+| v1.1 | 2026-11-30 | Antigravity | PR #266 review 修訂：`pinnedSearchWindows` 改存 `chrome.storage.session`、合併成功後再清來源 metadata 並支援 Undo 還原 Workspace 綁定、補充跨視窗脫離原群組並以搜尋詞重組之語意說明 |

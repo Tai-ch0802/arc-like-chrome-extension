@@ -250,16 +250,18 @@ export const getMessage = (key, substitutions) => {
     return chrome.i18n.getMessage(key, substitutions);
 };
 
-// Wrappers for chrome.storage API
+// Wrappers for chrome.storage API ('sync' | 'local' | 'session')
 export const getStorage = (area, keys) => {
+    if (!chrome?.storage?.[area]) return Promise.resolve({});
     return new Promise((resolve) => {
         chrome.storage[area].get(keys, (result) => {
-            resolve(result);
+            resolve(result || {});
         });
     });
 };
 
 export const setStorage = (area, items) => {
+    if (!chrome?.storage?.[area]) return Promise.resolve();
     return new Promise((resolve) => {
         chrome.storage[area].set(items, () => {
             resolve();

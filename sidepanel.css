@@ -613,9 +613,19 @@ body::before {
     opacity: 1;
 }
 
+.window-folder:focus-within .window-edit-btn {
+    opacity: 1 !important;
+}
+
 .window-merge-btn:hover {
     color: var(--accent-color);
     background-color: var(--arc-state-layer-hover);
+}
+
+.window-merge-btn:focus-visible,
+.window-edit-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--arc-focus-ring);
 }
 
 /* --- 搜尋關鍵字歷史膠囊列 (BASE-030, Sidepanel + Spotlight 共用) --- */

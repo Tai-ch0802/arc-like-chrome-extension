@@ -1,18 +1,28 @@
+const http = require('http');
 const { setupBrowser, teardownBrowser } = require('./setup');
 
 describe('Pin Search Results to Window & Bidirectional Merge (BASE-031)', () => {
     let browser;
     let page;
-    let extensionId;
     let sidePanelUrl;
+    let server;
+    let baseUrl;
     const extraWindowIds = new Set();
     const createdTabIds = new Set();
 
     beforeAll(async () => {
+        server = http.createServer((req, res) => {
+            const urlObj = new URL(req.url, 'http://127.0.0.1');
+            const title = urlObj.searchParams.get('title') || urlObj.pathname.slice(1) || 'Fixture';
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.end(`<!doctype html><html><head><title>${title}</title></head><body>${title}</body></html>`);
+        });
+        await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+        baseUrl = `http://127.0.0.1:${server.address().port}`;
+
         const setup = await setupBrowser();
         browser = setup.browser;
         page = setup.page;
-        extensionId = setup.extensionId;
         sidePanelUrl = setup.sidePanelUrl;
         await page.waitForSelector('#tab-list', { timeout: 15000 });
     }, 120000);
@@ -26,48 +36,52 @@ describe('Pin Search Results to Window & Bidirectional Merge (BASE-031)', () => 
                 if (tabIds.length > 0) {
                     await chrome.tabs.remove(tabIds).catch(() => {});
                 }
-                await chrome.storage.local.remove(['pinnedSearchWindows', 'searchHistory']);
+                await chrome.storage.session.remove(['pinnedSearchWindows']);
+                await chrome.storage.local.remove(['searchHistory']);
             }, [...extraWindowIds], [...createdTabIds]);
         } catch { /* ignore */ }
         await teardownBrowser(browser);
+        if (server) {
+            await new Promise((resolve) => server.close(() => resolve()));
+        }
     });
 
-    test('end-to-end: pin search results (excluding native pinned), merge back as named group, undo, and merge from Other Windows', async () => {
-        // 1. Identify origin window and seed test tabs with settled http URLs
+    test('end-to-end: pin search results (session storage, excluding native pinned), merge back as named group, undo, and keyboard-merge from Other Windows', async () => {
+        // 1. Identify origin window and seed local 127.0.0.1 tabs (zero external network dependency)
         const originWinId = await page.evaluate(async () => {
             const w = await chrome.windows.getCurrent();
             return w.id;
         });
 
-        const seeded = await page.evaluate(async (windowId) => {
+        const seeded = await page.evaluate(async ({ windowId, rootUrl }) => {
             const waitUrlSettled = async (tabId) => {
                 for (let i = 0; i < 60; i++) {
                     const t = await chrome.tabs.get(tabId);
-                    if (t && t.url && t.url.startsWith('https://')) return t;
-                    await new Promise(r => setTimeout(r, 100));
+                    if (t && t.url && t.url.startsWith('http://127.0.0.1:')) return t;
+                    await new Promise(r => setTimeout(r, 50));
                 }
                 return chrome.tabs.get(tabId);
             };
 
             const pinnedMatch = await chrome.tabs.create({
                 windowId,
-                url: 'https://example.com/?role=pinned-mail',
+                url: `${rootUrl}/pinquery-mail?title=PinqueryMail`,
                 pinned: true,
                 active: false,
             });
             const matchA = await chrome.tabs.create({
                 windowId,
-                url: 'https://example.com/?role=hit-a',
+                url: `${rootUrl}/pinquery-hit-a?title=PinqueryHitA`,
                 active: false,
             });
             const matchB = await chrome.tabs.create({
                 windowId,
-                url: 'https://example.org/?role=hit-b',
+                url: `${rootUrl}/pinquery-hit-b?title=PinqueryHitB`,
                 active: false,
             });
             const stayUnmatched = await chrome.tabs.create({
                 windowId,
-                url: 'https://www.iana.org/',
+                url: `${rootUrl}/unrelated-stay?title=UnrelatedStay`,
                 active: false,
             });
 
@@ -84,7 +98,7 @@ describe('Pin Search Results to Window & Bidirectional Merge (BASE-031)', () => 
                 matchBId: matchB.id,
                 stayUnmatchedId: stayUnmatched.id,
             };
-        }, originWinId);
+        }, { windowId: originWinId, rootUrl: baseUrl });
 
         createdTabIds.add(seeded.pinnedMatchId);
         createdTabIds.add(seeded.matchAId);
@@ -98,10 +112,10 @@ describe('Pin Search Results to Window & Bidirectional Merge (BASE-031)', () => 
             [seeded.pinnedMatchId, seeded.matchAId, seeded.matchBId, seeded.stayUnmatchedId]
         );
 
-        // 2. Search "example" -> matches pinnedMatch, matchA, matchB, but Pin button must count ONLY 2 (excluding native pinned!)
+        // 2. Search "pinquery" -> matches pinnedMatch, matchA, matchB, but Pin button must count ONLY 2 (excluding native pinned!)
         await page.evaluate(() => {
             const box = document.getElementById('search-box');
-            box.value = 'example';
+            box.value = 'pinquery';
             box.dispatchEvent(new Event('input', { bubbles: true }));
         });
 
@@ -114,6 +128,7 @@ describe('Pin Search Results to Window & Bidirectional Merge (BASE-031)', () => 
         );
 
         // 3. Click "Pin to window (2)" -> extracts matchA & matchB without reloading (same tabIds!)
+        //    and persists metadata in `chrome.storage.session` (never `chrome.storage.local`)!
         await page.click('#pin-search-window-btn');
 
         const extractInfo = await page.waitForFunction(
@@ -126,10 +141,15 @@ describe('Pin Search Results to Window & Bidirectional Merge (BASE-031)', () => 
                 if (a.windowId === origWId || a.windowId !== b.windowId) return null;
                 if (p.windowId !== origWId || !p.pinned) return null;
                 if (box && box.value !== '') return null;
-                const { pinnedSearchWindows } = await chrome.storage.local.get('pinnedSearchWindows');
-                const entry = pinnedSearchWindows && pinnedSearchWindows[String(a.windowId)];
-                if (!entry || entry.query !== 'example') return null;
-                return { pinnedWindowId: a.windowId, entry };
+                const sessionData = await chrome.storage.session.get('pinnedSearchWindows');
+                const localData = await chrome.storage.local.get('pinnedSearchWindows');
+                const entry = sessionData.pinnedSearchWindows && sessionData.pinnedSearchWindows[String(a.windowId)];
+                if (!entry || entry.query !== 'pinquery') return null;
+                return {
+                    pinnedWindowId: a.windowId,
+                    entry,
+                    hasLocalLeak: Boolean(localData.pinnedSearchWindows),
+                };
             },
             { timeout: 15000, polling: 100 },
             seeded.matchAId,
@@ -138,6 +158,7 @@ describe('Pin Search Results to Window & Bidirectional Merge (BASE-031)', () => 
             originWinId
         ).then(h => h.jsonValue());
 
+        expect(extractInfo.hasLocalLeak).toBe(false);
         const pinnedWindowId = extractInfo.pinnedWindowId;
         extraWindowIds.add(pinnedWindowId);
 
@@ -148,27 +169,27 @@ describe('Pin Search Results to Window & Bidirectional Merge (BASE-031)', () => 
         );
         expect(pinnedWinTabsInitial.map(t => t.id).sort()).toEqual([seeded.matchAId, seeded.matchBId].sort());
 
-        // Verify Other Windows in origin sidepanel shows `.is-pinned-window` with "example"
+        // Verify Other Windows in origin sidepanel shows `.is-pinned-window` with "pinquery"
         await page.waitForFunction(
             (wId) => {
                 const row = document.querySelector(`.window-folder.is-pinned-window[data-window-id="${wId}"]`);
-                return row && row.textContent.includes('example') && !!row.querySelector('.window-pin-badge');
+                return row && row.textContent.includes('pinquery') && !!row.querySelector('.window-pin-badge');
             },
             { timeout: 15000, polling: 100 },
             pinnedWindowId
         );
 
-        // 4. Open a follow-up child tab in the pinned window (URL does NOT contain "example")
+        // 4. Open a follow-up child tab in the pinned window (URL does NOT contain "pinquery")
         //    AND open sidepanel.html inside the pinned window to exercise its top banner!
-        const followupTabId = await page.evaluate(async (wId) => {
-            const t = await chrome.tabs.create({ windowId: wId, url: 'https://www.rfc-editor.org/', active: false });
+        const followupTabId = await page.evaluate(async ({ wId, rootUrl }) => {
+            const t = await chrome.tabs.create({ windowId: wId, url: `${rootUrl}/followup-doc?title=FollowupDoc`, active: false });
             for (let i = 0; i < 60; i++) {
                 const cur = await chrome.tabs.get(t.id);
-                if (cur && cur.url && cur.url.startsWith('https://')) break;
-                await new Promise(r => setTimeout(r, 100));
+                if (cur && cur.url && cur.url.startsWith('http://127.0.0.1:')) break;
+                await new Promise(r => setTimeout(r, 50));
             }
             return t.id;
-        }, pinnedWindowId);
+        }, { wId: pinnedWindowId, rootUrl: baseUrl });
         createdTabIds.add(followupTabId);
 
         const pinnedPanelTargetPromise = browser.waitForTarget(
@@ -188,18 +209,15 @@ describe('Pin Search Results to Window & Bidirectional Merge (BASE-031)', () => 
             () => {
                 const bar = document.getElementById('pinned-window-bar');
                 const label = document.getElementById('pinned-window-bar-label');
-                return bar && !bar.classList.contains('hidden') && label?.textContent === 'example';
+                return bar && !bar.classList.contains('hidden') && label?.textContent === 'pinquery';
             },
             { timeout: 15000, polling: 100 }
         );
 
-        // Remove the helper panel tab right after clicking Merge? Even simpler: close helper tab?
-        // Actually clicking `#pinned-window-merge-btn` moves ALL tabs of pinnedWindowId (matchA, matchB, followup, helper)
-        // back to originWindowId, closing pinnedWindowId automatically AND bundling them into group "example"!
         await pinnedPanelPage.click('#pinned-window-merge-btn');
 
         // 5. Verify in origin window: pinnedWindowId is closed, matchA/matchB/followup are in originWinId
-        //    AND grouped under a Tab Group titled "example"!
+        //    AND grouped under a Tab Group titled "pinquery"!
         const mergedState = await page.waitForFunction(
             async (origWId, oldPinnedWId, aId, bId, fId) => {
                 const oldWin = await chrome.windows.get(oldPinnedWId).catch(() => null);
@@ -213,7 +231,7 @@ describe('Pin Search Results to Window & Bidirectional Merge (BASE-031)', () => 
                 if (a.windowId !== origWId || b.windowId !== origWId || f.windowId !== origWId) return null;
                 if (a.groupId <= 0 || a.groupId !== b.groupId || a.groupId !== f.groupId) return null;
                 const grp = await chrome.tabGroups.get(a.groupId).catch(() => null);
-                if (!grp || grp.title !== 'example') return null;
+                if (!grp || grp.title !== 'pinquery') return null;
                 const undoBtn = document.getElementById('toast-undo-btn');
                 const toastVisible = undoBtn && !undoBtn.classList.contains('hidden')
                     && !document.getElementById('toast-container')?.classList.contains('hidden');
@@ -228,7 +246,7 @@ describe('Pin Search Results to Window & Bidirectional Merge (BASE-031)', () => 
             followupTabId
         ).then(h => h.jsonValue());
 
-        expect(mergedState.groupTitle).toBe('example');
+        expect(mergedState.groupTitle).toBe('pinquery');
         extraWindowIds.delete(pinnedWindowId);
 
         // 6. Click Undo on the Toast in origin window -> splits those tabs back out into a restored pinned window!
@@ -252,8 +270,18 @@ describe('Pin Search Results to Window & Bidirectional Merge (BASE-031)', () => 
         const restoredWindowId = undoneInfo.restoredWindowId;
         extraWindowIds.add(restoredWindowId);
 
-        // 7. Merge back directly from Origin Window's "Other Windows" `.window-merge-btn`!
-        await page.click(`.window-folder.is-pinned-window[data-window-id="${restoredWindowId}"] .window-merge-btn`);
+        // 7. Keyboard navigation check (PR #266 review #6c) + merge back from Other Windows `.window-merge-btn`!
+        await page.bringToFront();
+        await page.evaluate((wId) => {
+            const row = document.querySelector(`.window-folder.is-pinned-window[data-window-id="${wId}"]`);
+            row?.focus();
+        }, restoredWindowId);
+        await page.keyboard.press('ArrowRight');
+        const activeIsMergeBtn = await page.evaluate(
+            () => document.activeElement?.classList.contains('window-merge-btn') === true
+        );
+        expect(activeIsMergeBtn).toBe(true);
+        await page.keyboard.press('Enter');
 
         await page.waitForFunction(
             async (origWId, targetClosedWId, aId, bId, fId) => {
@@ -268,7 +296,7 @@ describe('Pin Search Results to Window & Bidirectional Merge (BASE-031)', () => 
                 if (a.windowId !== origWId || b.windowId !== origWId || f.windowId !== origWId) return false;
                 if (a.groupId <= 0) return false;
                 const grp = await chrome.tabGroups.get(a.groupId).catch(() => null);
-                return Boolean(grp && grp.title === 'example');
+                return Boolean(grp && grp.title === 'pinquery');
             },
             { timeout: 15000, polling: 100 },
             originWinId,
@@ -279,4 +307,91 @@ describe('Pin Search Results to Window & Bidirectional Merge (BASE-031)', () => 
         );
         extraWindowIds.delete(restoredWindowId);
     }, 90000);
+
+    test('restores previous Workspace binding when undoing a merge of a workspace-bound regular window (PR #266 review #4)', async () => {
+        const originWinId = await page.evaluate(async () => {
+            const w = await chrome.windows.getCurrent();
+            return w.id;
+        });
+
+        // Create a workspace-bound second window
+        const wsSetup = await page.evaluate(async (rootUrl) => {
+            const wsMod = await import('./modules/workspace/workspaceManager.js');
+            await wsMod.initWorkspaces();
+            const win = await chrome.windows.create({
+                url: `${rootUrl}/ws-doc?title=WorkspaceBoundDoc`,
+                focused: false,
+            });
+            const tabId = win.tabs[0].id;
+            for (let i = 0; i < 60; i++) {
+                const cur = await chrome.tabs.get(tabId);
+                if (cur && cur.url && cur.url.startsWith('http://127.0.0.1:')) break;
+                await new Promise(r => setTimeout(r, 50));
+            }
+            const ws = await wsMod.createWorkspace({
+                name: 'Review4Workspace',
+                color: 'blue',
+                snapshotWindowId: win.id,
+            });
+            await wsMod.setActiveWorkspace(win.id, ws.id);
+            return { wsId: ws.id, winId: win.id, tabId };
+        }, baseUrl);
+
+        extraWindowIds.add(wsSetup.winId);
+        createdTabIds.add(wsSetup.tabId);
+
+        await page.waitForFunction(
+            (wId) => !!document.querySelector(`.window-folder[data-window-id="${wId}"] .window-merge-btn`),
+            { timeout: 15000, polling: 100 },
+            wsSetup.winId
+        );
+
+        // Merge the workspace-bound regular window into originWinId
+        await page.click(`.window-folder[data-window-id="${wsSetup.winId}"] .window-merge-btn`);
+
+        await page.waitForFunction(
+            async (origWId, closedWId, tId) => {
+                const closed = await chrome.windows.get(closedWId).catch(() => null);
+                if (closed) return false;
+                const t = await chrome.tabs.get(tId).catch(() => null);
+                const undoBtn = document.getElementById('toast-undo-btn');
+                return Boolean(
+                    t && t.windowId === origWId
+                    && undoBtn && !undoBtn.classList.contains('hidden')
+                    && !document.getElementById('toast-container')?.classList.contains('hidden')
+                );
+            },
+            { timeout: 15000, polling: 100 },
+            originWinId,
+            wsSetup.winId,
+            wsSetup.tabId
+        );
+        extraWindowIds.delete(wsSetup.winId);
+
+        // Click Undo -> restores a standalone window AND re-attaches `wsSetup.wsId`!
+        await page.click('#toast-undo-btn');
+
+        const rebound = await page.waitForFunction(
+            async (origWId, tId, expectedWsId) => {
+                const t = await chrome.tabs.get(tId).catch(() => null);
+                if (!t || t.windowId === origWId) return null;
+                const { windowWorkspaceMap } = await chrome.storage.local.get('windowWorkspaceMap');
+                if (!windowWorkspaceMap || windowWorkspaceMap[String(t.windowId)] !== expectedWsId) return null;
+                return { restoredWindowId: t.windowId };
+            },
+            { timeout: 15000, polling: 100 },
+            originWinId,
+            wsSetup.tabId,
+            wsSetup.wsId
+        ).then(h => h.jsonValue());
+
+        expect(typeof rebound.restoredWindowId).toBe('number');
+        extraWindowIds.add(rebound.restoredWindowId);
+
+        // Clean up the test workspace
+        await page.evaluate(async (wsId) => {
+            const wsMod = await import('./modules/workspace/workspaceManager.js');
+            await wsMod.deleteWorkspace(wsId);
+        }, wsSetup.wsId);
+    }, 60000);
 }, 180000);

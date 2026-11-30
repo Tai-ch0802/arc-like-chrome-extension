@@ -1,12 +1,25 @@
+const http = require('http');
 const { setupBrowser, teardownBrowser } = require('./setup');
 
 describe('Audio Indicator, Shared Search History & Search Exemption (BASE-030)', () => {
     let browser;
     let page;
     let extensionId;
+    let server;
+    let baseUrl;
     let createdTabIds = [];
+    let extraWindowIds = [];
 
     beforeAll(async () => {
+        server = http.createServer((req, res) => {
+            const urlObj = new URL(req.url, 'http://127.0.0.1');
+            const title = urlObj.searchParams.get('title') || urlObj.pathname.slice(1) || 'Fixture';
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            res.end(`<!doctype html><html><head><title>${title}</title></head><body>${title}</body></html>`);
+        });
+        await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+        baseUrl = `http://127.0.0.1:${server.address().port}`;
+
         const setup = await setupBrowser();
         browser = setup.browser;
         page = setup.page;
@@ -15,6 +28,16 @@ describe('Audio Indicator, Shared Search History & Search Exemption (BASE-030)',
     }, 120000);
 
     afterEach(async () => {
+        if (extraWindowIds.length > 0) {
+            try {
+                await page.evaluate(async (wids) => {
+                    for (const wid of wids) {
+                        await chrome.windows.remove(wid).catch(() => {});
+                    }
+                }, extraWindowIds);
+            } catch { /* ignore */ }
+            extraWindowIds = [];
+        }
         if (createdTabIds.length > 0) {
             try {
                 await page.evaluate((ids) => new Promise(resolve => {
@@ -24,14 +47,18 @@ describe('Audio Indicator, Shared Search History & Search Exemption (BASE-030)',
             createdTabIds = [];
         }
         try {
-            await page.evaluate(() => new Promise(resolve => {
-                chrome.storage.local.remove(['searchHistory'], () => resolve());
-            }));
+            await page.evaluate(async () => {
+                await chrome.storage.local.remove(['searchHistory']);
+                await chrome.storage.session.remove(['spotlightOriginWindowId']);
+            });
         } catch { /* ignore */ }
     });
 
     afterAll(async () => {
         await teardownBrowser(browser);
+        if (server) {
+            await new Promise((resolve) => server.close(() => resolve()));
+        }
     });
 
     async function ensureOnSidePanel() {
@@ -41,10 +68,11 @@ describe('Audio Indicator, Shared Search History & Search Exemption (BASE-030)',
         }
     }
 
-    async function createTestTab(url, active = false) {
+    async function createTestTab(pathAndQuery, active = false) {
+        const fullUrl = `${baseUrl}${pathAndQuery}`;
         const tab = await page.evaluate(({ targetUrl, isActive }) => new Promise(resolve => {
             chrome.tabs.create({ url: targetUrl, active: isActive }, resolve);
-        }), { targetUrl: url, isActive: active });
+        }), { targetUrl: fullUrl, isActive: active });
         createdTabIds.push(tab.id);
         return tab;
     }
@@ -54,7 +82,7 @@ describe('Audio Indicator, Shared Search History & Search Exemption (BASE-030)',
 
         // Keep `page` (sidepanel.html tab) active in headless Chrome so RAF polling
         // stays live; `bgTab` is inactive and must remain inactive when muted/unmuted.
-        const bgTab = await createTestTab('https://example.com/background-audio', false);
+        const bgTab = await createTestTab('/background-audio?title=AudioFixture', false);
 
         await page.waitForSelector(`.tab-item[data-tab-id="${bgTab.id}"]`, { timeout: 15000 });
 
@@ -100,12 +128,12 @@ describe('Audio Indicator, Shared Search History & Search Exemption (BASE-030)',
         expect(afterState.active).toBe(false);
     }, 60000);
 
-    test('commits search keyword on explicit intent and shares history chips between Sidepanel and Spotlight', async () => {
+    test('commits search keyword on explicit intent, shares chips with Spotlight, and blocks recording when Spotlight origin turns incognito/invalid', async () => {
         await ensureOnSidePanel();
         await page.reload({ waitUntil: 'domcontentloaded' });
         await page.waitForSelector('#search-box', { timeout: 15000 });
 
-        await createTestTab('https://alpha-history-target.example.com/docs', false);
+        await createTestTab('/docs?title=alpha-history-target', false);
         await page.waitForSelector('.tab-item', { timeout: 15000 });
 
         // Typing alone must NOT pollute storage with half-typed prefixes
@@ -169,7 +197,19 @@ describe('Audio Indicator, Shared Search History & Search Exemption (BASE-030)',
             { timeout: 10000 }
         );
 
-        // Clear Spotlight input and delete the chip via ×
+        // Dynamic origin window change (PR #266 review #2): switching spotlightOriginWindowId
+        // to an unresolvable/incognito origin fails closed and blocks recording new queries!
+        await page.evaluate(async () => {
+            await chrome.storage.session.set({ spotlightOriginWindowId: 99999999 });
+            const mod = await import('./modules/searchHistoryStore.js');
+            await mod.recordSearchQuery('should-never-record');
+        });
+        const historyAfterBlocked = await page.evaluate(() => new Promise(resolve => {
+            chrome.storage.local.get(['searchHistory'], res => resolve(res.searchHistory || []));
+        }));
+        expect(historyAfterBlocked).toEqual(['alpha-history']);
+
+        // Clear Spotlight input and delete the chip via × (manual deletion still allowed)
         await page.evaluate(() => {
             const input = document.getElementById('spotlight-input');
             input.value = '';
@@ -186,16 +226,25 @@ describe('Audio Indicator, Shared Search History & Search Exemption (BASE-030)',
         );
     }, 60000);
 
-    test('exempts newly opened tabs during active search until search is modified or cleared', async () => {
+    test('exempts newly opened tabs ONLY in the current window during active search until search is modified or cleared', async () => {
         await ensureOnSidePanel();
         await page.reload({ waitUntil: 'domcontentloaded' });
         await page.waitForSelector('#search-box', { timeout: 15000 });
 
-        const matchedTab = await createTestTab('https://exemption-match-keyword.example.com/a', false);
-        const unrelatedOldTab = await createTestTab('https://old-unrelated-page.example.org/b', false);
+        const matchedTab = await createTestTab('/matched?title=exemption-match-keyword-page', false);
+        const unrelatedOldTab = await createTestTab('/old-unrelated?title=OldUnrelatedPage', false);
 
-        await page.waitForSelector(`.tab-item[data-tab-id="${matchedTab.id}"]`, { timeout: 15000 });
-        await page.waitForSelector(`.tab-item[data-tab-id="${unrelatedOldTab.id}"]`, { timeout: 15000 });
+        await page.waitForFunction(
+            (matchId, oldId) => {
+                const m = document.querySelector(`.tab-item[data-tab-id="${matchId}"] .tab-title`);
+                const o = document.querySelector(`.tab-item[data-tab-id="${oldId}"] .tab-title`);
+                return m?.textContent === 'exemption-match-keyword-page'
+                    && o?.textContent === 'OldUnrelatedPage';
+            },
+            { timeout: 15000, polling: 100 },
+            matchedTab.id,
+            unrelatedOldTab.id
+        );
 
         // Apply keyword filter
         await page.evaluate(() => {
@@ -210,27 +259,38 @@ describe('Audio Indicator, Shared Search History & Search Exemption (BASE-030)',
                 const o = document.querySelector(`.tab-item[data-tab-id="${oldId}"]`);
                 return m && !m.classList.contains('hidden') && o && o.classList.contains('hidden');
             },
-            { timeout: 15000 },
+            { timeout: 15000, polling: 100 },
             matchedTab.id,
             unrelatedOldTab.id
         );
 
-        // Open a brand-new tab whose URL/title does NOT contain the search keyword
-        const childNewTab = await createTestTab('https://brand-new-extension-browse.net/followup', false);
+        // Open a brand-new tab in the CURRENT window whose URL/title does NOT contain the search keyword
+        const childNewTab = await createTestTab('/followup-child?title=FollowupBrowse', false);
 
-        // Newly opened tab stays visible (exempted) alongside the search hits!
+        // Also open a tab in ANOTHER window whose URL/title does NOT contain the search keyword (PR #266 review #6a)
+        const otherWinInfo = await page.evaluate(async (url) => {
+            const w = await chrome.windows.create({ url, focused: false });
+            return { windowId: w.id, tabId: w.tabs[0].id };
+        }, `${baseUrl}/other-win-unrelated?title=OtherWinUnrelated`);
+        extraWindowIds.push(otherWinInfo.windowId);
+
+        // Current window's new tab stays visible (exempted), while other window's new tab is NOT exempted!
         await page.waitForFunction(
-            (newId, oldId) => {
-                const n = document.querySelector(`.tab-item[data-tab-id="${newId}"]`);
-                const o = document.querySelector(`.tab-item[data-tab-id="${oldId}"]`);
-                return n && !n.classList.contains('hidden') && o && o.classList.contains('hidden');
+            (newId, oldId, otherWinTabId) => {
+                const n = document.querySelector(`#tab-list .tab-item[data-tab-id="${newId}"]`);
+                const o = document.querySelector(`#tab-list .tab-item[data-tab-id="${oldId}"]`);
+                const otherTab = document.querySelector(`#other-windows-list .tab-item[data-tab-id="${otherWinTabId}"]`);
+                return n && !n.classList.contains('hidden')
+                    && o && o.classList.contains('hidden')
+                    && otherTab && otherTab.classList.contains('hidden');
             },
-            { timeout: 15000 },
+            { timeout: 15000, polling: 100 },
             childNewTab.id,
-            unrelatedOldTab.id
+            unrelatedOldTab.id,
+            otherWinInfo.tabId
         );
 
-        // Modifying the search query revokes the exemption
+        // Modifying the search query revokes the current-window exemption
         await page.evaluate(() => {
             const box = document.getElementById('search-box');
             box.value = 'exemption-match';
@@ -243,7 +303,7 @@ describe('Audio Indicator, Shared Search History & Search Exemption (BASE-030)',
                 const n = document.querySelector(`.tab-item[data-tab-id="${newId}"]`);
                 return m && !m.classList.contains('hidden') && n && n.classList.contains('hidden');
             },
-            { timeout: 15000 },
+            { timeout: 15000, polling: 100 },
             matchedTab.id,
             childNewTab.id
         );

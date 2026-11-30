@@ -2,12 +2,12 @@
 
 | Attribute | Details |
 | :--- | :--- |
-| **Version** | v1.0 |
-| **Status** | Approved（使用者授權直接推進 Phase B） |
+| **Version** | v1.1 |
+| **Status** | Approved（使用者授權直接推進 Phase B；含 PR #266 review 修訂） |
 | **Author** | Antigravity |
 | **Reviewers** | Tai |
 | **Created** | 2026-11-30 |
-| **PRD** | `PRD_spec.md` v1.0 |
+| **PRD** | `PRD_spec.md` v1.1 |
 
 ## 1. Overview
 
@@ -15,7 +15,7 @@
 
 - **新增 `modules/window/`**：
   - `pinnedWindowLogic.js`：純函式決策核心（抽取工作集計算、Split View 夥伴擴展、合併目標視窗自動路由、視窗選單標籤格式化）。
-  - `pinnedWindowStore.js`：`chrome.storage.local.pinnedSearchWindows` read-modify-write 儲存層＋`storage.onChanged` 跨 context 即時鏡像同步。
+  - `pinnedWindowStore.js`：`chrome.storage.session.pinnedSearchWindows` read-modify-write 儲存層（`createPinnedWindowStore` DI）＋`storage.onChanged` 跨 context 即時鏡像同步。
   - `pinnedWindowService.js`：**Service Worker 端原子視窗操作協調器**（處理跨視窗拆窗、合併、自動建同名群組、Workspace 解綁保護與 Undo 復原）。
 - **新增 UI 模組**：
   - `modules/ui/pinnedWindowBar.js`：釘選視窗頂部狀態橫幅（`#pinned-window-bar`）與合併回原視窗／更多選單／解除釘選互動，及接收合併廣播顯示 10 秒 Undo Toast。
@@ -43,16 +43,17 @@ sequenceDiagram
     participant P2 as "釘選視窗 W2 (sidepanel)"
     participant SW as "background.js (pinnedWindowService)"
     participant Chrome as "chrome.tabs / windows / tabGroups"
-    participant Store as "pinnedWindowStore (storage.local)"
+    participant Store as "pinnedWindowStore (storage.session)"
     participant P1 as "目標視窗 W1 (sidepanel)"
 
-    P2->>SW: sendMessage({ type: 'pinnedWindow:merge', sourceWindowId: W2, targetWindowId: W1, createGroup: true })
-    SW->>Store: removePinnedWindow(W2) -> 取得 { query: 'react' }
+    P2->>SW: sendMessage({ action: 'pinnedWindow:merge', sourceWindowId: W2, targetWindowId: W1, createGroup: true })
+    SW->>Store: readPinnedWindowsFromStorage() -> 取得 { query: 'react' }
     SW->>Chrome: tabs.move(w2TabIds, { windowId: W1, index: -1 })
-    Note over P2,Chrome: W2 分頁歸零自動關閉，SW 不受影響繼續執行
+    Note over P2,Chrome: W2 分頁歸零自動關閉，SW 不受影響繼續執行並清除 W2 釘選／Workspace 綁定
+    SW->>Store: removePinnedWindow(W2)
     SW->>Chrome: addTabToNewGroup(nonPinnedIds, 'react', 'cyan', W1)
     SW->>Chrome: windows.update(W1, { focused: true })
-    SW-->>P1: sendMessage({ type: 'pinnedWindow:merged', targetWindowId: W1, movedTabIds, createdGroupId, query: 'react' })
+    SW-->>P1: sendMessage({ type: 'pinnedWindow:merged', targetWindowId: W1, movedTabIds, createdGroupId, label: 'react', previousPinnedEntry, previousWorkspaceId })
     P1->>P1: showToast + claimUndo (10s 內可一鍵拆回獨立釘選視窗)
 ```
 
@@ -84,7 +85,7 @@ sequenceDiagram
 | 檔案路徑 | 職責與公開介面 | 執行 Context |
 | :--- | :--- | :--- |
 | `modules/window/pinnedWindowLogic.js` | 純函式：`selectPinWorkingSetTabs(tabs, visibleTabIds)`、`resolveMergeTarget(pinnedEntry, currentWindowId, openNormalWindows, sourceIncognito)`、`sanitizePinnedGroupTitle(query)`、`formatWindowPickerLabel(win, idx, meta)` | 共用（Node UT 可直測） |
-| `modules/window/pinnedWindowStore.js` | `pinnedSearchWindows`（`storage.local`）read-modify-write：`initPinnedWindows`、`getPinnedWindow`、`isPinnedWindow`、`readPinnedWindowsFromStorage`、`setPinnedWindow`、`removePinnedWindow`、`prunePinnedWindows`、`subscribePinnedWindows` | Sidepanel / SW |
+| `modules/window/pinnedWindowStore.js` | `pinnedSearchWindows`（`storage.session`）read-modify-write：`createPinnedWindowStore`、`initPinnedWindows`、`getPinnedWindow`、`isPinnedWindow`、`readPinnedWindowsFromStorage`、`setPinnedWindow`、`removePinnedWindow`、`prunePinnedWindows`、`subscribePinnedWindows` | Sidepanel / SW |
 | `modules/window/pinnedWindowService.js` | SW 訊息與生命週期服務：`initPinnedWindowService()`；處理 `pinnedWindow:extract`、`pinnedWindow:merge`、`pinnedWindow:undoMerge`；監聽 `windows.onRemoved` 清理釘選狀態；完成合併時廣播 `pinnedWindow:merged` | Background SW |
 | `modules/ui/pinnedWindowBar.js` | Sidepanel 端控制器：`initPinnedWindowUI({ clearSearch })`——渲染 `#pinned-window-bar`、處理 `#pin-search-window-btn` 點擊、處理橫幅主按鈕／下拉選單／解除按鈕、監聽 `pinnedWindow:merged` 顯示本視窗 Undo Toast | Sidepanel |
 
@@ -109,7 +110,7 @@ sequenceDiagram
 ### 4.1 Storage Schema Diff
 
 ```js
-// NEW — chrome.storage.local
+// NEW — chrome.storage.session（隨瀏覽器重啟自動清空，耐 MV3 SW 休眠喚醒）
 pinnedSearchWindows: {
   // key = String(windowId)
   "1042": {
@@ -119,16 +120,16 @@ pinnedSearchWindows: {
   }
 }
 ```
-- **配額與清理**：單筆約 90 Bytes，隨 `chrome.windows.onRemoved` 即時刪除，並於 `initPinnedWindows` / `rebindOnce` 對照存活視窗 `prunePinnedWindows`，永不無限增長。無須 migration。
+- **配額與清理**：單筆約 90 Bytes，存於 `chrome.storage.session` 於瀏覽器重啟時自動歸零（徹底杜絕回收 `windowId` 碰撞），執行期隨 `chrome.windows.onRemoved` 即時刪除並於 `initPinnedWindows` 對照存活視窗 `prunePinnedWindows`。無須 migration。
 
 ### 4.2 Runtime Message Protocol (`sidepanel` ↔ `background`)
 
-| Message `type` | 方向 | Payload | Response / 行為 |
+| Message `action` / `type` | 方向 | Payload | Response / 行為 |
 | :--- | :--- | :--- | :--- |
 | `pinnedWindow:extract` | Sidepanel → SW | `{ originWindowId: number, tabIds: number[], query: string }` | `{ ok: true, newWindowId: number, movedTabIds: number[] }`（建立視窗、搬移分頁、寫入 `pinnedSearchWindows`） |
-| `pinnedWindow:merge` | Sidepanel → SW | `{ sourceWindowId: number, targetWindowId: number, createGroup: boolean, groupTitle?: string }` | `{ ok: true, movedTabIds: number[], createdGroupId: number\|null }`，並向所有開啟中之 extension 頁廣播 `pinnedWindow:merged` |
-| `pinnedWindow:undoMerge` | Sidepanel → SW | `{ originWindowId: number, tabIds: number[], createdGroupId?: number\|null, previousPinnedEntry?: object\|null }` | `{ ok: true, restoredWindowId: number }`（退群組 → 無損拆回獨立視窗 → 還原 `pinnedSearchWindows` 紀錄） |
-| `pinnedWindow:merged` | SW → Sidepanels (廣播) | `{ targetWindowId: number, movedTabIds: number[], createdGroupId: number\|null, label: string, previousPinnedEntry: object\|null }` | `myWindowId === targetWindowId` 的 Sidepanel 顯示 10 秒 Undo Toast |
+| `pinnedWindow:merge` | Sidepanel → SW | `{ sourceWindowId: number, targetWindowId: number, createGroup: boolean, groupTitle?: string }` | `{ ok: true, movedTabIds: number[], createdGroupId: number\|null, previousPinnedEntry, previousWorkspaceId }`（驗證存活與 `incognito` 一致 → `tabs.move` → 清來源綁定／釘選標記 → 建群組），並廣播 `pinnedWindow:merged` |
+| `pinnedWindow:undoMerge` | Sidepanel → SW | `{ originWindowId: number, tabIds: number[], createdGroupId?: number\|null, previousPinnedEntry?: object\|null, previousWorkspaceId?: string\|null }` | `{ ok: true, restoredWindowId: number }`（退群組 → 無損拆回獨立視窗 → 還原 `pinnedSearchWindows` 紀錄或原 Workspace 綁定） |
+| `pinnedWindow:merged` | SW → Sidepanels (廣播) | `{ targetWindowId: number, movedTabIds: number[], createdGroupId: number\|null, label: string, previousPinnedEntry: object\|null, previousWorkspaceId: string\|null }` | `myWindowId === targetWindowId` 的 Sidepanel 顯示 10 秒 Undo Toast |
 
 ## 5. Test Impact Analysis
 

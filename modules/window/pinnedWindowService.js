@@ -9,7 +9,7 @@
 import { addTabToNewGroup, ungroupTabs } from '../apiManager.js';
 import * as workspaceManager from '../workspace/workspaceManager.js';
 import { sanitizePinnedGroupTitle } from './pinnedWindowLogic.js';
-import { setPinnedWindow, removePinnedWindow } from './pinnedWindowStore.js';
+import { readPinnedWindowsFromStorage, setPinnedWindow, removePinnedWindow } from './pinnedWindowStore.js';
 
 /**
  * Extracts `tabIds` from `originWindowId` into a new Pinned Search Window.
@@ -78,24 +78,33 @@ export async function mergeWindowIntoTarget({
         return { ok: false, error: 'invalid-window-ids' };
     }
 
-    const targetWin = await chrome.windows.get(targetWindowId).catch(() => null);
+    const [sourceWin, targetWin] = await Promise.all([
+        chrome.windows.get(sourceWindowId).catch(() => null),
+        chrome.windows.get(targetWindowId).catch(() => null),
+    ]);
+    if (!sourceWin) {
+        return { ok: false, error: 'source-window-closed' };
+    }
     if (!targetWin) {
         return { ok: false, error: 'target-window-closed' };
     }
-
-    // Protect Workspace snapshot if merging a workspace-bound window (SA §1.2)
-    await workspaceManager.initWorkspaces();
-    if (workspaceManager.getActiveWorkspaceId(sourceWindowId)) {
-        await workspaceManager.setActiveWorkspace(sourceWindowId, null);
+    if (Boolean(sourceWin.incognito) !== Boolean(targetWin.incognito)) {
+        return { ok: false, error: 'incognito-mismatch' };
     }
-
-    // Capture & clear pinned metadata BEFORE moving tabs triggers windows.onRemoved
-    const previousPinnedEntry = await removePinnedWindow(sourceWindowId);
 
     const sourceTabs = await chrome.tabs.query({ windowId: sourceWindowId });
     if (!sourceTabs || sourceTabs.length === 0) {
         return { ok: false, error: 'empty-source-window' };
     }
+
+    // Read source metadata non-destructively BEFORE moving tabs so that if
+    // `tabs.move` rejects, workspace bindings and pinned state remain intact
+    // (PR #266 review #3). Any 2s workspace snapshot timer queued during move
+    // is cancelled by `windows.onRemoved` and cleared immediately below.
+    await workspaceManager.initWorkspaces();
+    const previousWorkspaceId = workspaceManager.getActiveWorkspaceId(sourceWindowId) || null;
+    const pinnedMap = await readPinnedWindowsFromStorage();
+    const previousPinnedEntry = pinnedMap[String(sourceWindowId)] || null;
 
     const ordered = [...sourceTabs].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
     const allTabIds = ordered.map(t => t.id);
@@ -103,6 +112,14 @@ export async function mergeWindowIntoTarget({
     const nonPinnedTabIds = ordered.filter(t => !t.pinned).map(t => t.id);
 
     await chrome.tabs.move(allTabIds, { windowId: targetWindowId, index: -1 });
+
+    // Clean up source window metadata only AFTER tabs have safely moved
+    if (previousWorkspaceId) {
+        await workspaceManager.setActiveWorkspace(sourceWindowId, null);
+    }
+    if (previousPinnedEntry) {
+        await removePinnedWindow(sourceWindowId);
+    }
 
     // Restore native pinned status for any tab that was pinned in the source window
     for (const pid of pinnedTabIds) {
@@ -125,6 +142,7 @@ export async function mergeWindowIntoTarget({
             createdGroupId,
             label: effectiveTitle,
             previousPinnedEntry,
+            previousWorkspaceId,
         }).catch(() => {});
     }
 
@@ -134,32 +152,36 @@ export async function mergeWindowIntoTarget({
         createdGroupId,
         label: effectiveTitle,
         previousPinnedEntry,
+        previousWorkspaceId,
     };
 }
 
 /**
  * Reverses a previous window merge by splitting `tabIds` back out of
- * `originWindowId` into a standalone window and restoring pinned metadata.
+ * `originWindowId` into a standalone window and restoring pinned or workspace metadata.
  *
- * @param {{originWindowId:number, tabIds:number[], createdGroupId?:number|null, previousPinnedEntry?:object|null}} payload
+ * @param {{originWindowId:number, tabIds:number[], createdGroupId?:number|null, previousPinnedEntry?:object|null, previousWorkspaceId?:string|null}} payload
  */
 export async function undoWindowMerge({
     originWindowId,
     tabIds,
     createdGroupId = null,
     previousPinnedEntry = null,
+    previousWorkspaceId = null,
 }) {
     if (typeof originWindowId !== 'number' || !Array.isArray(tabIds) || tabIds.length === 0) {
         return { ok: false, error: 'invalid-args' };
     }
 
     const currentTabs = await chrome.tabs.query({ windowId: originWindowId }).catch(() => []);
-    const aliveIds = new Set(currentTabs.map(t => t.id));
-    const validIds = tabIds.filter(id => aliveIds.has(id));
+    const tabById = new Map(currentTabs.map(t => [t.id, t]));
+    const validIds = tabIds.filter(id => tabById.has(id));
 
     if (validIds.length === 0 || currentTabs.length - validIds.length < 1) {
         return { ok: false, error: 'cannot-undo' };
     }
+
+    const pinnedIds = validIds.filter(id => tabById.get(id)?.pinned);
 
     if (createdGroupId != null) {
         await ungroupTabs(validIds);
@@ -170,6 +192,9 @@ export async function undoWindowMerge({
     if (restIds.length > 0) {
         await chrome.tabs.move(restIds, { windowId: restoredWin.id, index: -1 });
     }
+    for (const pid of pinnedIds) {
+        await chrome.tabs.update(pid, { pinned: true }).catch(() => {});
+    }
 
     if (previousPinnedEntry && previousPinnedEntry.query) {
         await setPinnedWindow(restoredWin.id, {
@@ -179,6 +204,11 @@ export async function undoWindowMerge({
                 : originWindowId,
             createdAt: Date.now(),
         });
+    } else if (previousWorkspaceId) {
+        await workspaceManager.initWorkspaces();
+        if (workspaceManager.getWorkspace(previousWorkspaceId) && !workspaceManager.isWorkspaceBound(previousWorkspaceId)) {
+            await workspaceManager.setActiveWorkspace(restoredWin.id, previousWorkspaceId, { touch: false });
+        }
     }
 
     return { ok: true, restoredWindowId: restoredWin.id };

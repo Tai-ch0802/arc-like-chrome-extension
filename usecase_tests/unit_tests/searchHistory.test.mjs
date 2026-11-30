@@ -6,6 +6,10 @@ import {
     removeQueryFromHistory,
     createSearchExemptionTracker,
 } from '../../modules/utils/searchHistory.js';
+import {
+    SEARCH_HISTORY_KEY,
+    createSearchHistoryStore,
+} from '../../modules/searchHistoryStore.js';
 
 describe('searchHistory.isRecordableQuery', () => {
     it('rejects non-strings, empty strings, and single ASCII characters', () => {
@@ -118,5 +122,60 @@ describe('searchHistory.createSearchExemptionTracker', () => {
 
         tracker.onTabRemoved(401);
         expect(tracker.isExempt(401)).toBe(false);
+    });
+});
+
+describe('createSearchHistoryStore (dynamic Spotlight incognito guard)', () => {
+    function createFakeStoreEnv(initial = []) {
+        let persisted = [...initial];
+        return {
+            getPersisted: () => [...persisted],
+            deps: {
+                getStorage: async () => ({ [SEARCH_HISTORY_KEY]: [...persisted] }),
+                setStorage: async (items) => {
+                    if (SEARCH_HISTORY_KEY in items) {
+                        persisted = [...items[SEARCH_HISTORY_KEY]];
+                    }
+                },
+                getCurrentWindow: async () => ({ id: 1, incognito: false }),
+                onChanged: null,
+            },
+        };
+    }
+
+    it('blocks recording when Spotlight dynamically switches origin to an incognito window (including pending async check)', async () => {
+        const env = createFakeStoreEnv(['initial-term']);
+        const store = createSearchHistoryStore(env.deps);
+        await store.initSearchHistory({ isIncognito: false });
+        expect(store.isSearchHistoryReadOnly()).toBe(false);
+
+        await store.recordSearchQuery('normal-query');
+        expect(env.getPersisted()).toEqual(['normal-query', 'initial-term']);
+
+        // Simulate Spotlight re-focused from an incognito window: async windows.get is still in-flight!
+        let resolveIncognitoLookup;
+        const pendingLookup = new Promise((resolve) => {
+            resolveIncognitoLookup = resolve;
+        });
+        store.setSearchHistoryIncognito(pendingLookup);
+        // Immediately fail-closed while lookup is in flight
+        expect(store.isSearchHistoryReadOnly()).toBe(true);
+
+        const writeAttemptPromise = store.recordSearchQuery('secret-incognito-query');
+        resolveIncognitoLookup(true);
+        await writeAttemptPromise;
+
+        // Must NOT have leaked into persisted history
+        expect(env.getPersisted()).toEqual(['normal-query', 'initial-term']);
+
+        // Explicit user deletion/clearing remains permitted in incognito read-only mode
+        await store.deleteSearchQuery('initial-term');
+        expect(env.getPersisted()).toEqual(['normal-query']);
+
+        // Switching Spotlight back to a normal window resumes recording
+        await store.setSearchHistoryIncognito(Promise.resolve(false));
+        expect(store.isSearchHistoryReadOnly()).toBe(false);
+        await store.recordSearchQuery('back-to-normal');
+        expect(env.getPersisted()).toEqual(['back-to-normal', 'normal-query']);
     });
 });

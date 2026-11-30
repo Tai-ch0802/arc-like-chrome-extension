@@ -167,9 +167,11 @@ function createOtherWindowTabElement(tab) {
  * @param {Array} otherWindows - Array of window objects with tabs
  * @param {number} currentWindowId - ID of the current window
  * @param {Array} allGroups - Array of all tab groups across all windows
+ * @param {{currentWindowIncognito?: boolean}} [options]
  */
-export function renderOtherWindowsSection(otherWindows, currentWindowId, allGroups = []) {
+export function renderOtherWindowsSection(otherWindows, currentWindowId, allGroups = [], options = {}) {
     if (!otherWindowsList) return;
+    const { currentWindowIncognito } = options;
 
     // Filter out: current window, non-normal windows (popup/devtools/app — e.g. the
     // Spotlight popup should not appear here), and windows with no tabs.
@@ -238,18 +240,26 @@ export function renderOtherWindowsSection(otherWindows, currentWindowId, allGrou
         title.textContent = titleText;
         title.style.flex = '1';
 
-        const mergeBtn = document.createElement('button');
-        mergeBtn.type = 'button';
-        mergeBtn.className = 'window-merge-btn';
-        mergeBtn.innerHTML = renderIcon('call_merge', { size: 15 });
-        mergeBtn.tabIndex = -1;
-        const mergeWindowLabel = api.getMessage('mergeWindowIntoCurrent') || 'Merge into current window';
-        mergeBtn.title = mergeWindowLabel;
-        mergeBtn.setAttribute('aria-label', mergeWindowLabel);
-        mergeBtn.onclick = (e) => {
-            e.stopPropagation();
-            mergeOtherWindowIntoCurrent(window.id, currentWindowId);
-        };
+        // Chrome forbids moving tabs across incognito boundaries (spanning mode);
+        // only expose the merge action when both windows share the same incognito profile (PR #266 review #3).
+        const canMergeIntoCurrent = currentWindowIncognito === undefined
+            || Boolean(window.incognito) === Boolean(currentWindowIncognito);
+
+        let mergeBtn = null;
+        if (canMergeIntoCurrent) {
+            mergeBtn = document.createElement('button');
+            mergeBtn.type = 'button';
+            mergeBtn.className = 'window-merge-btn';
+            mergeBtn.innerHTML = renderIcon('call_merge', { size: 15 });
+            mergeBtn.tabIndex = -1;
+            const mergeWindowLabel = api.getMessage('mergeWindowIntoCurrent') || 'Merge into current window';
+            mergeBtn.title = mergeWindowLabel;
+            mergeBtn.setAttribute('aria-label', mergeWindowLabel);
+            mergeBtn.onclick = (e) => {
+                e.stopPropagation();
+                mergeOtherWindowIntoCurrent(window.id, currentWindowId);
+            };
+        }
 
         const editBtn = document.createElement('button');
         editBtn.className = 'window-edit-btn';
@@ -296,7 +306,9 @@ export function renderOtherWindowsSection(otherWindows, currentWindowId, allGrou
         }
         folderItem.appendChild(title);
         folderItem.appendChild(windowAudioBadge);
-        folderItem.appendChild(mergeBtn);
+        if (mergeBtn) {
+            folderItem.appendChild(mergeBtn);
+        }
         folderItem.appendChild(editBtn);
 
         otherWindowFolderElementsCache.set(window.id, folderItem);
