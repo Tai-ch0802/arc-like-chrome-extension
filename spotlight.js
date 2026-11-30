@@ -7,6 +7,7 @@ import * as workspaceManager from './modules/workspace/workspaceManager.js';
 import * as tagManager from './modules/bookmark/tagManager.js';
 import { setOriginWindowId } from './modules/commandPalette/searchContext.js';
 import { initSpotlight } from './modules/spotlight/spotlightController.js';
+import { initSearchHistory } from './modules/searchHistoryStore.js';
 
 async function applyOwnTheme() {
     try {
@@ -33,9 +34,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     localizeStatic();
 
     // 取得 background 記錄的來源 normal 視窗,讓 handler 作用於使用者視窗
+    let isOriginIncognito = false;
     try {
         const { spotlightOriginWindowId } = await chrome.storage.session.get('spotlightOriginWindowId');
         setOriginWindowId(spotlightOriginWindowId);
+        if (typeof spotlightOriginWindowId === 'number' && chrome.windows?.get) {
+            const originWin = await chrome.windows.get(spotlightOriginWindowId).catch(() => null);
+            if (originWin && originWin.incognito === true) isOriginIncognito = true;
+        }
     } catch { /* ignore */ }
     // 從另一個視窗再按快捷鍵會「聚焦既有 Spotlight」並改寫 origin(不重載頁面),
     // 必須跟著更新,否則動作會路由到舊的來源視窗(ISSUE-162 A2)。
@@ -54,6 +60,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         state.initTabGroupingAvailability(), // ISSUE-257: hides Smart Group where tab groups are unusable
         workspaceManager.initWorkspaces(),
         tagManager.initTags(), // tag: 查詢需要(ISSUE-162 WP6)
+        initSearchHistory({ isIncognito: isOriginIncognito }), // BASE-030: shared recent search keywords
     ]);
 
     initSpotlight();

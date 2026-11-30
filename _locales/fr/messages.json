@@ -1862,5 +1862,131 @@
   "syncScopeDesc": {
     "message": "Les Workspaces que vous activez, les abonnements RSS, les sources d’actualités, les règles de routage, les préférences (thème, langue, bascules de sections) et votre liste de lecture.",
     "description": "One-sentence list of what syncs through Google Drive."
+  },
+  "muteTab": {
+    "message": "Couper le son de l'onglet",
+    "description": "Button tooltip and aria-label to mute an audible tab."
+  },
+  "unmuteTab": {
+    "message": "Réactiver le son de l'onglet",
+    "description": "Button tooltip and aria-label to unmute a muted tab."
+  },
+  "audioPlayingIndicator": {
+    "message": "Lecture audio en cours",
+    "description": "Badge tooltip and aria-label when a collapsed tab group or window contains a tab playing audio."
+  },
+  "searchHistoryHeader": {
+    "message": "Recherches récentes",
+    "description": "Header label for the recent search keywords bar."
+  },
+  "searchHistoryClearAll": {
+    "message": "Effacer",
+    "description": "Button label to clear all saved search history keywords."
+  },
+  "searchHistoryRemoveItem": {
+    "message": "Supprimer « $QUERY$ »",
+    "description": "Aria-label and tooltip to remove a single saved search keyword.",
+    "placeholders": {
+      "query": {
+        "content": "$1",
+        "example": "github"
+      }
+    }
+  },
+  "pinSearchToWindowBtn": {
+    "message": "Épingler en fenêtre ($COUNT$)",
+    "description": "BASE-031 UI string (pinSearchToWindowBtn).",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "4"
+      }
+    }
+  },
+  "pinnedWindowMergeBtn": {
+    "message": "Fusionner",
+    "description": "BASE-031 UI string (pinnedWindowMergeBtn)."
+  },
+  "pinnedWindowMoreOptions": {
+    "message": "Plus d'options de fusion",
+    "description": "BASE-031 UI string (pinnedWindowMoreOptions)."
+  },
+  "pinnedWindowUnpinBtn": {
+    "message": "Garder comme fenêtre normale",
+    "description": "BASE-031 UI string (pinnedWindowUnpinBtn)."
+  },
+  "pinnedWindowMergeUngrouped": {
+    "message": "Fusionner sans grouper",
+    "description": "BASE-031 UI string (pinnedWindowMergeUngrouped)."
+  },
+  "pinnedWindowMergePickWindow": {
+    "message": "Fusionner vers une autre fenêtre…",
+    "description": "BASE-031 UI string (pinnedWindowMergePickWindow)."
+  },
+  "windowPickerMergeTitle": {
+    "message": "Fusionner vers la fenêtre…",
+    "description": "BASE-031 UI string (windowPickerMergeTitle)."
+  },
+  "windowFallbackPrefix": {
+    "message": "Fenêtre",
+    "description": "BASE-031 UI string (windowFallbackPrefix)."
+  },
+  "pinnedWindowNoOtherWindowToast": {
+    "message": "Aucune autre fenêtre ouverte — conservée comme fenêtre normale.",
+    "description": "BASE-031 UI string (pinnedWindowNoOtherWindowToast)."
+  },
+  "pinnedWindowExtractedToast": {
+    "message": "$COUNT$ onglet(s) pour « $QUERY$ » épinglé(s) dans une nouvelle fenêtre",
+    "description": "BASE-031 UI string (pinnedWindowExtractedToast).",
+    "placeholders": {
+      "query": {
+        "content": "$1",
+        "example": "react"
+      },
+      "count": {
+        "content": "$2",
+        "example": "4"
+      }
+    }
+  },
+  "pinnedWindowMergedToast": {
+    "message": "$COUNT$ onglet(s) de « $QUERY$ » fusionné(s) dans cette fenêtre",
+    "description": "BASE-031 UI string (pinnedWindowMergedToast).",
+    "placeholders": {
+      "query": {
+        "content": "$1",
+        "example": "react"
+      },
+      "count": {
+        "content": "$2",
+        "example": "4"
+      }
+    }
+  },
+  "windowMergedGenericToast": {
+    "message": "$COUNT$ onglet(s) fusionné(s) dans cette fenêtre",
+    "description": "BASE-031 UI string (windowMergedGenericToast).",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "4"
+      }
+    }
+  },
+  "mergeWindowIntoCurrent": {
+    "message": "Fusionner dans la fenêtre actuelle",
+    "description": "BASE-031 UI string (mergeWindowIntoCurrent)."
+  },
+  "ctxMoveTabToCurrentWindow": {
+    "message": "Déplacer vers la fenêtre actuelle",
+    "description": "BASE-031 UI string (ctxMoveTabToCurrentWindow)."
+  },
+  "ctxMoveTabToOtherWindow": {
+    "message": "Déplacer vers une autre fenêtre…",
+    "description": "BASE-031 UI string (ctxMoveTabToOtherWindow)."
+  },
+  "ctxMoveTabToWindowTitle": {
+    "message": "Déplacer l'onglet vers…",
+    "description": "BASE-031 UI string (ctxMoveTabToWindowTitle)."
   }
 }

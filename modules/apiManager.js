@@ -15,6 +15,7 @@ export const getActiveTab = async () => {
     return tabs[0];
 };
 export const moveTab = (tabId, index) => chrome.tabs.move(tabId, { index });
+export const moveTabs = (tabIds, moveProperties) => chrome.tabs.move(tabIds, moveProperties);
 export const getTab = (tabId) => chrome.tabs.get(tabId);
 export const removeTab = (tabId) => chrome.tabs.remove(tabId);
 export const updateTab = (tabId, options) => chrome.tabs.update(tabId, options);
@@ -145,6 +146,7 @@ export async function searchBookmarksByUrl(url) {
 }
 
 // Wrappers for chrome.windows API
+export const createWindow = (createData) => chrome.windows.create(createData);
 export const updateWindow = (windowId, options) => chrome.windows.update(windowId, options);
 export const getCurrentWindow = () => chrome.windows.getCurrent();
 export const getAllWindowsWithTabs = () => chrome.windows.getAll({ populate: true });

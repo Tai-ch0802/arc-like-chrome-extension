@@ -438,12 +438,300 @@ body::before {
     color: var(--danger-color);
 }
 
-/* 搜尋結果計數 */
+/* 搜尋結果計數與釘選為視窗狀態列 (BASE-031) */
+.search-status-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 0;
+}
+
+.search-status-row:not(:has(> :not(.hidden))) {
+    display: none;
+}
+
 #search-result-count {
     font-size: 11px;
     color: var(--text-color-secondary);
     padding: 0 4px;
     text-align: left;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.pin-search-window-btn {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 8px;
+    font-family: inherit;
+    font-size: 11px;
+    color: var(--accent-color);
+    background-color: var(--arc-state-layer-accent);
+    border: 1px solid color-mix(in srgb, var(--accent-color) 45%, transparent);
+    border-radius: var(--arc-radius-full);
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color var(--arc-motion-short) var(--arc-easing-standard),
+        color var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+.pin-search-window-btn:hover {
+    background-color: var(--accent-color);
+    color: var(--text-color-inverted);
+}
+
+/* --- 釘選搜尋視窗頂部狀態橫幅 (BASE-031) --- */
+.pinned-window-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin: 6px 8px 0;
+    padding: 5px 8px;
+    background-color: var(--arc-state-layer-accent);
+    border: 1px solid color-mix(in srgb, var(--accent-color) 38%, transparent);
+    border-radius: var(--arc-radius-sm);
+}
+
+.pinned-window-bar__info {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    flex: 1;
+}
+
+.pinned-window-bar__pin {
+    color: var(--accent-color);
+    flex-shrink: 0;
+    display: inline-flex;
+}
+
+.pinned-window-bar__label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-color-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.pinned-window-bar__actions {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
+}
+
+.pinned-window-bar__merge-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 7px;
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-color-inverted);
+    background-color: var(--accent-color);
+    border: none;
+    border-radius: var(--arc-radius-xs);
+    cursor: pointer;
+    white-space: nowrap;
+    transition: opacity var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+.pinned-window-bar__merge-btn:hover {
+    opacity: 0.9;
+}
+
+.pinned-window-bar__icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    background: transparent;
+    border: none;
+    border-radius: var(--arc-radius-xs);
+    color: var(--text-color-secondary);
+    cursor: pointer;
+    transition: color var(--arc-motion-short) var(--arc-easing-standard),
+        background-color var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+.pinned-window-bar__icon-btn:hover {
+    color: var(--text-color-primary);
+    background-color: var(--arc-state-layer-hover);
+}
+
+/* Other Windows 釘選視窗徽章與整窗收入按鈕 (BASE-031) */
+.window-folder.is-pinned-window {
+    border-left-color: var(--accent-color);
+}
+
+.window-pin-badge {
+    display: inline-flex;
+    align-items: center;
+    color: var(--accent-color);
+    margin-right: 4px;
+    flex-shrink: 0;
+}
+
+.window-merge-btn {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    margin-left: 4px;
+    border: none;
+    border-radius: var(--arc-radius-xs);
+    background: transparent;
+    color: var(--text-color-secondary);
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity var(--arc-motion-short) var(--arc-easing-standard),
+        color var(--arc-motion-short) var(--arc-easing-standard),
+        background-color var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+.window-folder.is-pinned-window .window-merge-btn {
+    opacity: 0.85;
+    color: var(--accent-color);
+}
+
+.window-folder:hover .window-merge-btn,
+.window-folder:focus-within .window-merge-btn {
+    opacity: 1;
+}
+
+.window-merge-btn:hover {
+    color: var(--accent-color);
+    background-color: var(--arc-state-layer-hover);
+}
+
+/* --- 搜尋關鍵字歷史膠囊列 (BASE-030, Sidepanel + Spotlight 共用) --- */
+.search-history-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 6px 8px;
+    background-color: var(--element-bg-color);
+    border: 1px solid var(--border-color);
+    border-radius: var(--arc-radius-sm);
+    box-shadow: var(--arc-elevation-1);
+}
+
+.search-history-bar--spotlight {
+    padding: 6px 10px 8px;
+    background-color: transparent;
+    border: none;
+    border-bottom: 1px solid var(--border-color);
+    border-radius: 0;
+    box-shadow: none;
+}
+
+.search-history-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+.search-history-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--text-color-secondary);
+    min-width: 0;
+}
+
+.search-history-clear-btn {
+    background: transparent;
+    border: none;
+    padding: 1px 4px;
+    border-radius: var(--arc-radius-xs);
+    font-family: inherit;
+    font-size: 11px;
+    color: var(--text-color-secondary);
+    cursor: pointer;
+    transition: color var(--arc-motion-short) var(--arc-easing-standard),
+        background-color var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+.search-history-clear-btn:hover {
+    color: var(--danger-color);
+    background-color: var(--arc-state-layer-hover);
+}
+
+.search-history-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    max-height: 58px;
+    overflow-y: auto;
+}
+
+.search-history-chip {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    background-color: var(--main-bg-color);
+    border: 1px solid var(--border-color);
+    border-radius: var(--arc-radius-full);
+    overflow: hidden;
+    transition: border-color var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+.search-history-bar--spotlight .search-history-chip {
+    background-color: var(--element-bg-color);
+}
+
+.search-history-chip:hover {
+    border-color: var(--border-color-accent);
+}
+
+.search-history-chip__label {
+    background: transparent;
+    border: none;
+    padding: 2px 6px 2px 8px;
+    font-family: inherit;
+    font-size: 11px;
+    color: var(--text-color-primary);
+    cursor: pointer;
+    max-width: 150px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.search-history-chip__label:hover {
+    color: var(--accent-color);
+}
+
+.search-history-chip__remove {
+    background: transparent;
+    border: none;
+    padding: 2px 6px 2px 2px;
+    font-family: inherit;
+    font-size: 12px;
+    line-height: 1;
+    color: var(--text-color-secondary);
+    cursor: pointer;
+    transition: color var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+.search-history-chip__remove:hover {
+    color: var(--danger-color);
 }
 
 /* No Search Results State */
@@ -806,6 +1094,58 @@ mark.url-match {
 
 .add-to-bookmark-btn:hover {
     color: var(--info-color);
+}
+
+/* --- 分頁音訊／靜音指示器 (BASE-030) --- */
+.tab-audio-btn {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    margin-left: 4px;
+    border: none;
+    border-radius: var(--arc-radius-xs);
+    background: transparent;
+    cursor: pointer;
+    color: var(--text-color-secondary);
+    transition: color var(--arc-motion-short) var(--arc-easing-standard),
+        background-color var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+.tab-audio-btn.is-playing {
+    color: var(--accent-color);
+}
+
+.tab-audio-btn.is-muted {
+    color: var(--text-color-secondary);
+}
+
+.tab-audio-btn:hover {
+    background-color: var(--arc-state-layer-hover);
+    color: var(--text-color-primary);
+}
+
+.tab-audio-btn.is-playing:hover {
+    color: var(--danger-color);
+}
+
+.group-audio-indicator {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-left: auto;
+    padding-left: 6px;
+    color: var(--accent-color);
+    pointer-events: none;
+}
+
+/* 展開中的群組或視窗資料夾直接顯示子分頁喇叭，隱藏標題列匯總徽章 */
+[aria-expanded="true"] > .group-audio-indicator {
+    display: none;
 }
 
 /* --- 分頁群組樣式 --- */

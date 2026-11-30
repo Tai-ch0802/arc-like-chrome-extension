@@ -222,6 +222,101 @@ export async function showContextMenu(x, y, tab, originElement) {
         menu.appendChild(snoozeOption);
     }
 
+    // --- Cross-Window Single-Tab Move Option (BASE-031 FR-3.03) ---
+    try {
+        const [currentWin, allWins] = await Promise.all([
+            api.getCurrentWindow().catch(() => null),
+            api.getAllWindowsWithTabs().catch(() => []),
+        ]);
+        if (currentWin && Array.isArray(allWins)) {
+            const tabWinId = typeof tab.windowId === 'number' ? tab.windowId : currentWin.id;
+            const sameIncognito = tab.incognito === undefined
+                || Boolean(tab.incognito) === Boolean(currentWin.incognito);
+
+            if (tabWinId !== currentWin.id && sameIncognito) {
+                const pullOption = document.createElement('div');
+                pullOption.className = 'context-menu-item';
+                pullOption.setAttribute('role', 'menuitem');
+                pullOption.tabIndex = 0;
+                pullOption.innerHTML = `
+                    ${renderIcon('call_merge', { size: 16 })}
+                    <span></span>
+                `;
+                pullOption.querySelector('span').textContent =
+                    api.getMessage('ctxMoveTabToCurrentWindow') || 'Move to current window';
+
+                const triggerPull = async () => {
+                    closeMenu();
+                    try {
+                        await api.moveTabs(tab.id, { windowId: currentWin.id, index: -1 });
+                        await api.updateTab(tab.id, { active: true });
+                    } catch (err) {
+                        console.warn('[contextMenu] pull tab failed', err);
+                    }
+                };
+                pullOption.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    triggerPull();
+                });
+                pullOption.addEventListener('keydown', (e) => {
+                    if (e.key === 'Enter') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        triggerPull();
+                    } else if (e.key === 'Escape' || e.key === ' ') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        closeMenu();
+                    }
+                });
+                menu.appendChild(pullOption);
+            } else if (tabWinId === currentWin.id) {
+                const candidateWins = allWins.filter(w =>
+                    w
+                    && w.id !== currentWin.id
+                    && w.type === 'normal'
+                    && Boolean(w.incognito) === Boolean(currentWin.incognito)
+                );
+                if (candidateWins.length > 0) {
+                    const moveOption = document.createElement('div');
+                    moveOption.className = 'context-menu-item';
+                    moveOption.setAttribute('role', 'menuitem');
+                    moveOption.tabIndex = 0;
+                    moveOption.innerHTML = `
+                        ${renderIcon('open_in_new', { size: 16 })}
+                        <span></span>
+                    `;
+                    moveOption.querySelector('span').textContent =
+                        api.getMessage('ctxMoveTabToOtherWindow') || 'Move to another window…';
+
+                    const triggerMove = async () => {
+                        closeMenu();
+                        const { moveSingleTabToWindowFlow } = await import('./pinnedWindowBar.js');
+                        await moveSingleTabToWindowFlow(tab, candidateWins);
+                    };
+                    moveOption.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        triggerMove();
+                    });
+                    moveOption.addEventListener('keydown', (e) => {
+                        if (e.key === 'Enter') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            triggerMove();
+                        } else if (e.key === 'Escape' || e.key === ' ') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            closeMenu();
+                        }
+                    });
+                    menu.appendChild(moveOption);
+                }
+            }
+        }
+    } catch (err) {
+        console.warn('[contextMenu] cross-window option failed', err);
+    }
+
     document.body.appendChild(menu);
 
     // Focus the first item
