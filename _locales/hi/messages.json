@@ -1862,5 +1862,131 @@
   "syncScopeDesc": {
     "message": "आपके द्वारा ऑप्ट-इन किए गए Workspaces, RSS सदस्यताएँ, समाचार स्रोत, रूटिंग नियम, प्राथमिकताएँ (थीम, भाषा, सेक्शन टॉगल) और आपकी रीडिंग लिस्ट।",
     "description": "One-sentence list of what syncs through Google Drive."
+  },
+  "muteTab": {
+    "message": "टैब म्यूट करें",
+    "description": "Button tooltip and aria-label to mute an audible tab."
+  },
+  "unmuteTab": {
+    "message": "टैब अनम्यूट करें",
+    "description": "Button tooltip and aria-label to unmute a muted tab."
+  },
+  "audioPlayingIndicator": {
+    "message": "ऑडियो चल रहा है",
+    "description": "Badge tooltip and aria-label when a collapsed tab group or window contains a tab playing audio."
+  },
+  "searchHistoryHeader": {
+    "message": "हाल की खोजें",
+    "description": "Header label for the recent search keywords bar."
+  },
+  "searchHistoryClearAll": {
+    "message": "साफ़ करें",
+    "description": "Button label to clear all saved search history keywords."
+  },
+  "searchHistoryRemoveItem": {
+    "message": "\"$QUERY$\" हटाएँ",
+    "description": "Aria-label and tooltip to remove a single saved search keyword.",
+    "placeholders": {
+      "query": {
+        "content": "$1",
+        "example": "github"
+      }
+    }
+  },
+  "pinSearchToWindowBtn": {
+    "message": "विंडो में पिन करें ($COUNT$)",
+    "description": "BASE-031 UI string (pinSearchToWindowBtn).",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "4"
+      }
+    }
+  },
+  "pinnedWindowMergeBtn": {
+    "message": "वापस मर्ज करें",
+    "description": "BASE-031 UI string (pinnedWindowMergeBtn)."
+  },
+  "pinnedWindowMoreOptions": {
+    "message": "अधिक मर्ज विकल्प",
+    "description": "BASE-031 UI string (pinnedWindowMoreOptions)."
+  },
+  "pinnedWindowUnpinBtn": {
+    "message": "सामान्य विंडो के रूप में रखें",
+    "description": "BASE-031 UI string (pinnedWindowUnpinBtn)."
+  },
+  "pinnedWindowMergeUngrouped": {
+    "message": "समूह बनाए बिना मर्ज करें",
+    "description": "BASE-031 UI string (pinnedWindowMergeUngrouped)."
+  },
+  "pinnedWindowMergePickWindow": {
+    "message": "अन्य विंडो में मर्ज करें…",
+    "description": "BASE-031 UI string (pinnedWindowMergePickWindow)."
+  },
+  "windowPickerMergeTitle": {
+    "message": "विंडो में मर्ज करें…",
+    "description": "BASE-031 UI string (windowPickerMergeTitle)."
+  },
+  "windowFallbackPrefix": {
+    "message": "विंडो",
+    "description": "BASE-031 UI string (windowFallbackPrefix)."
+  },
+  "pinnedWindowNoOtherWindowToast": {
+    "message": "कोई अन्य खुली विंडो नहीं — सामान्य विंडो के रूप में रखा गया।",
+    "description": "BASE-031 UI string (pinnedWindowNoOtherWindowToast)."
+  },
+  "pinnedWindowExtractedToast": {
+    "message": "\"$QUERY$\" के $COUNT$ टैब नई विंडो में पिन किए गए",
+    "description": "BASE-031 UI string (pinnedWindowExtractedToast).",
+    "placeholders": {
+      "query": {
+        "content": "$1",
+        "example": "react"
+      },
+      "count": {
+        "content": "$2",
+        "example": "4"
+      }
+    }
+  },
+  "pinnedWindowMergedToast": {
+    "message": "\"$QUERY$\" से $COUNT$ टैब इस विंडो में मर्ज किए गए",
+    "description": "BASE-031 UI string (pinnedWindowMergedToast).",
+    "placeholders": {
+      "query": {
+        "content": "$1",
+        "example": "react"
+      },
+      "count": {
+        "content": "$2",
+        "example": "4"
+      }
+    }
+  },
+  "windowMergedGenericToast": {
+    "message": "$COUNT$ टैब इस विंडो में मर्ज किए गए",
+    "description": "BASE-031 UI string (windowMergedGenericToast).",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "4"
+      }
+    }
+  },
+  "mergeWindowIntoCurrent": {
+    "message": "वर्तमान विंडो में मर्ज करें",
+    "description": "BASE-031 UI string (mergeWindowIntoCurrent)."
+  },
+  "ctxMoveTabToCurrentWindow": {
+    "message": "वर्तमान विंडो में ले जाएँ",
+    "description": "BASE-031 UI string (ctxMoveTabToCurrentWindow)."
+  },
+  "ctxMoveTabToOtherWindow": {
+    "message": "अन्य विंडो में ले जाएँ…",
+    "description": "BASE-031 UI string (ctxMoveTabToOtherWindow)."
+  },
+  "ctxMoveTabToWindowTitle": {
+    "message": "टैब को विंडो में ले जाएँ…",
+    "description": "BASE-031 UI string (ctxMoveTabToWindowTitle)."
   }
 }

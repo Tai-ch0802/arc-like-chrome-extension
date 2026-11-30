@@ -31,6 +31,7 @@
  * staleness instead of the previous unbounded one.
  */
 import * as workspaceManager from './workspaceManager.js';
+import { readPinnedWindowsFromStorage, removePinnedWindow } from '../window/pinnedWindowStore.js';
 
 /** Debounce for live snapshots. Long enough to coalesce bursts (tab sweeps,
  *  session restore opening 20 tabs), short enough that a quick quit after
@@ -96,6 +97,8 @@ export function initWorkspaceLifecycle() {
         }
         cleanupBinding(windowId).catch(err =>
             console.warn('[workspace-lifecycle] cleanup failed:', err));
+        removePinnedWindow(windowId).catch(err =>
+            console.warn('[workspace-lifecycle] pinned window cleanup failed:', err));
     });
 
     // --- startup re-binding ------------------------------------------------------
@@ -168,6 +171,7 @@ async function rebindAfterStartup() {
 async function rebindOnce() {
     await workspaceManager.initWorkspaces();
     await workspaceManager.pruneWindowWorkspaceMap();
+    const pinnedWindowsMap = await readPinnedWindowsFromStorage();
 
     const wins = await chrome.windows.getAll({ populate: true, windowTypes: ['normal'] }).catch(() => []);
     const boundWorkspaceIds = new Set(
@@ -176,8 +180,9 @@ async function rebindOnce() {
 
     // Window URLs filtered the same way snapshots are (http/file/ftp only) so
     // both sides of the similarity score speak the same language.
+    // BASE-031 FR-4.02: never auto-bind a Pinned Search Window to a saved workspace.
     const windowEntries = wins
-        .filter(w => !workspaceManager.getActiveWorkspaceId(w.id))
+        .filter(w => !workspaceManager.getActiveWorkspaceId(w.id) && !pinnedWindowsMap[String(w.id)])
         .map(w => ({
             windowId: w.id,
             urls: (w.tabs || [])

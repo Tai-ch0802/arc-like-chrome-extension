@@ -8,6 +8,8 @@ import { searchAll } from '../commandPalette/dataProvider.js';
 import { debounce } from '../utils/functionUtils.js';
 import { isImageSrc } from '../utils/iconUtils.js';
 import { renderIcon, renderIconEl, hasIcon } from '../icons.js';
+import { recordSearchQuery } from '../searchHistoryStore.js';
+import { initSearchHistoryBar } from '../ui/searchHistoryUI.js';
 
 let inputEl, resultsEl;
 /** @type {Array<{item: object, row: HTMLElement}>} */
@@ -19,12 +21,24 @@ let currentRequestId = 0;
 export function initSpotlight() {
     inputEl = document.getElementById('spotlight-input');
     resultsEl = document.getElementById('spotlight-results');
+    const historyBarEl = document.getElementById('spotlight-history-bar');
     if (!inputEl || !resultsEl) return;
 
     inputEl.setAttribute('aria-label', api.getMessage('cmdPaletteAriaLabel') || 'Search');
     inputEl.addEventListener('input', debouncedRefresh);
     inputEl.addEventListener('keydown', handleInputKeydown);
     document.addEventListener('keydown', handleEscapeKeydown);
+
+    initSearchHistoryBar({
+        container: historyBarEl,
+        inputEl,
+        alwaysVisibleWhenEmpty: true,
+        onSelectQuery: (query) => {
+            inputEl.value = query;
+            inputEl.focus();
+            refresh();
+        },
+    });
 
     inputEl.focus();
     refresh(); // 空白 → 引導預設
@@ -152,6 +166,9 @@ async function executeActive() {
     const current = currentResults[activeIndex];
     if (!current) return;
     try {
+        if (inputEl && inputEl.value.trim().length > 0) {
+            await recordSearchQuery(inputEl.value);
+        }
         await current.item.handler();
     } catch (err) {
         console.error('Spotlight action failed:', err);

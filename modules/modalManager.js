@@ -974,3 +974,48 @@ export function showSnoozeDialog(slots) {
         if (first) first.focus();
     });
 }
+
+/**
+ * Window target picker dialog (BASE-031 FR-2.02 / FR-2.04 / FR-3.03).
+ * @param {Array<{windowId:number, label:string, isPinned?:boolean}>} options
+ * @param {{title?:string}} [opts]
+ * @returns {Promise<number|null>} chosen windowId or null on cancel
+ */
+export function showWindowPickerDialog(options, opts = {}) {
+    return new Promise((resolve) => {
+        const dialogTitle = opts.title || api.getMessage('windowPickerMergeTitle') || 'Select target window…';
+        const form = document.createElement('form');
+        form.noValidate = true;
+        form.className = 'create-group-form snooze-form window-picker-form';
+
+        const buttonsHtml = (options || []).map(opt => `
+            <button type="button" class="modal-button snooze-slot-btn window-picker-btn" data-window-id="${opt.windowId}">
+                <span>${escapeHtml(opt.label)}</span>
+            </button>
+        `).join('');
+
+        form.innerHTML = `
+            <h3 class="modal-title">${escapeHtml(dialogTitle)}</h3>
+            <div class="snooze-slots">${buttonsHtml}</div>
+            <div class="modal-buttons">
+                <button type="button" class="modal-button cancel-btn">${api.getMessage('cancelButton') || 'Cancel'}</button>
+            </div>
+        `;
+
+        const { overlay, modalContent } = createModal(form);
+        const done = (val) => { removeModal(overlay); resolve(val); };
+
+        modalContent.querySelector('.snooze-slots').addEventListener('click', (e) => {
+            const btn = e.target.closest('.window-picker-btn');
+            if (!btn) return;
+            const wid = parseInt(btn.dataset.windowId, 10);
+            done(Number.isNaN(wid) ? null : wid);
+        });
+        modalContent.querySelector('.cancel-btn').onclick = () => done(null);
+        overlay.onclick = (e) => { if (e.target === overlay) done(null); };
+        form.onsubmit = (e) => e.preventDefault();
+
+        const first = modalContent.querySelector('.window-picker-btn');
+        if (first) first.focus();
+    });
+}

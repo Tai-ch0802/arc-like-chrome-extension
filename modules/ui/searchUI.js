@@ -1,5 +1,7 @@
 import * as api from '../apiManager.js';
-import { searchBox, searchResultCount, noSearchResults, contentContainer } from './elements.js';
+import { renderIcon } from '../icons.js';
+import { searchBox, searchResultCount, pinSearchWindowBtn, noSearchResults, contentContainer } from './elements.js';
+import { setPinSearchCandidates } from './pinnedWindowBar.js';
 
 /**
  * 設定搜尋載入狀態
@@ -10,6 +12,7 @@ export function setSearchLoading(isLoading) {
         // Hide content and empty state, show loading message
         if (contentContainer) contentContainer.classList.add('hidden');
         if (noSearchResults) noSearchResults.classList.add('hidden');
+        if (pinSearchWindowBtn) pinSearchWindowBtn.classList.add('hidden');
 
         const loadingText = api.getMessage('searchSearching') || 'Searching...';
         searchResultCount.textContent = loadingText;
@@ -18,14 +21,31 @@ export function setSearchLoading(isLoading) {
 }
 
 /**
- * 更新搜尋結果計數顯示
+ * 更新搜尋結果計數顯示與「釘選為視窗」按鈕狀態
  * Note: This function implicitly resets the loading state set by setSearchLoading(true)
  * by updating searchResultCount with actual results.
  * @param {number} tabCount - 可見分頁數量
  * @param {number} bookmarkCount - 可見書籤數量
+ * @param {number[]} [pinCandidateTabIds=[]] - 目前視窗可抽取為新視窗之分頁 ID
  */
-export function updateSearchResultCount(tabCount, bookmarkCount) {
+export function updateSearchResultCount(tabCount, bookmarkCount, pinCandidateTabIds = []) {
     const isSearching = searchBox.value.trim().length > 0;
+    const candidateIds = isSearching && Array.isArray(pinCandidateTabIds) ? pinCandidateTabIds : [];
+    setPinSearchCandidates(candidateIds);
+
+    if (pinSearchWindowBtn) {
+        if (candidateIds.length > 0) {
+            const label = api.getMessage('pinSearchToWindowBtn', [String(candidateIds.length)])
+                || `Pin to window (${candidateIds.length})`;
+            pinSearchWindowBtn.innerHTML = `${renderIcon('push_pin', { size: 12 })}<span></span>`;
+            pinSearchWindowBtn.querySelector('span').textContent = label;
+            pinSearchWindowBtn.title = label;
+            pinSearchWindowBtn.setAttribute('aria-label', label);
+            pinSearchWindowBtn.classList.remove('hidden');
+        } else {
+            pinSearchWindowBtn.classList.add('hidden');
+        }
+    }
 
     if (isSearching) {
         if (tabCount === 0 && bookmarkCount === 0) {

@@ -7,6 +7,30 @@ import * as workspaceManager from './modules/workspace/workspaceManager.js';
 import * as tagManager from './modules/bookmark/tagManager.js';
 import { setOriginWindowId } from './modules/commandPalette/searchContext.js';
 import { initSpotlight } from './modules/spotlight/spotlightController.js';
+import { initSearchHistory, setSearchHistoryIncognito } from './modules/searchHistoryStore.js';
+
+/**
+ * Resolves whether Spotlight's active origin window is incognito.
+ * Called both on initial load and whenever `spotlightOriginWindowId` changes
+ * on an already-open Spotlight popup (PR #266 review #2).
+ * @param {number|null|undefined} originWindowId
+ * @returns {Promise<boolean>}
+ */
+async function resolveOriginIncognito(originWindowId) {
+    try {
+        if (chrome?.extension?.inIncognitoContext) return true;
+        if (typeof originWindowId === 'number' && chrome.windows?.get) {
+            const originWin = await chrome.windows.get(originWindowId).catch(() => null);
+            // If an explicit originWindowId was provided, fail-closed (true) if lookup fails
+            return originWin ? Boolean(originWin.incognito) : true;
+        }
+        if (chrome.windows?.getCurrent) {
+            const curWin = await chrome.windows.getCurrent().catch(() => null);
+            if (curWin) return Boolean(curWin.incognito);
+        }
+    } catch { /* ignore */ }
+    return false;
+}
 
 async function applyOwnTheme() {
     try {
@@ -33,15 +57,20 @@ document.addEventListener('DOMContentLoaded', async () => {
     localizeStatic();
 
     // 取得 background 記錄的來源 normal 視窗,讓 handler 作用於使用者視窗
+    let initialOriginId = null;
     try {
         const { spotlightOriginWindowId } = await chrome.storage.session.get('spotlightOriginWindowId');
+        initialOriginId = spotlightOriginWindowId;
         setOriginWindowId(spotlightOriginWindowId);
     } catch { /* ignore */ }
     // 從另一個視窗再按快捷鍵會「聚焦既有 Spotlight」並改寫 origin(不重載頁面),
-    // 必須跟著更新,否則動作會路由到舊的來源視窗(ISSUE-162 A2)。
+    // 必須跟著更新 origin 與無痕唯讀狀態,否則先開一般視窗再從無痕視窗叫出時會把
+    // 無痕搜尋寫入歷史(ISSUE-162 A2 + PR #266 review #2)。
     chrome.storage.session.onChanged.addListener((changes) => {
         if (changes.spotlightOriginWindowId) {
-            setOriginWindowId(changes.spotlightOriginWindowId.newValue);
+            const nextOriginId = changes.spotlightOriginWindowId.newValue;
+            setOriginWindowId(nextOriginId);
+            setSearchHistoryIncognito(resolveOriginIncognito(nextOriginId));
         }
     });
 
@@ -54,6 +83,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         state.initTabGroupingAvailability(), // ISSUE-257: hides Smart Group where tab groups are unusable
         workspaceManager.initWorkspaces(),
         tagManager.initTags(), // tag: 查詢需要(ISSUE-162 WP6)
+        initSearchHistory({ isIncognito: resolveOriginIncognito(initialOriginId) }), // BASE-030: shared recent search keywords
     ]);
 
     initSpotlight();

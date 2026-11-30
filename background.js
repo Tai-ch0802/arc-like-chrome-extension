@@ -55,6 +55,7 @@ import {
   routingStatesEqual,
   isRoutingSchemaTooNew,
 } from './modules/routing/routingRulesSyncLogic.js';
+import { handlePinnedWindowMessage } from './modules/window/pinnedWindowService.js';
 
 const AI_AUTO_NAMING_KEY = 'aiAutoNamingEnabled';
 
@@ -1029,6 +1030,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse({ ok: true });
     })().catch((err) => sendResponse({ ok: false, error: err && err.message }));
     return true;
+  } else if (typeof message.action === 'string' && message.action.startsWith('pinnedWindow:')) {
+    // Pinned Search Window & Seamless Window Merge (BASE-031)
+    return handlePinnedWindowMessage(message, sendResponse);
   } else if (typeof message.action === 'string' && message.action.startsWith('newswire:')) {
     // newswire 協定(BASE-016):getState/markSeen 由 feedManager 分派。
     return handleNewswireMessage(message, sendResponse);
