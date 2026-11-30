@@ -10,12 +10,31 @@ describe('Audio Indicator, Shared Search History & Search Exemption (BASE-030)',
     let createdTabIds = [];
     let extraWindowIds = [];
 
+    // Pure literal HTML switch (zero request dataflow into response body — CodeQL js/reflected-xss)
+    function resolveFixtureHtml(rawUrl) {
+        const pathname = new URL(rawUrl || '/', 'http://127.0.0.1').pathname;
+        switch (pathname) {
+            case '/background-audio':
+                return '<!doctype html><html><head><title>AudioFixture</title></head><body>AudioFixture</body></html>';
+            case '/docs':
+                return '<!doctype html><html><head><title>alpha-history-target</title></head><body>alpha-history-target</body></html>';
+            case '/matched':
+                return '<!doctype html><html><head><title>exemption-match-keyword-page</title></head><body>exemption-match-keyword-page</body></html>';
+            case '/old-unrelated':
+                return '<!doctype html><html><head><title>OldUnrelatedPage</title></head><body>OldUnrelatedPage</body></html>';
+            case '/followup-child':
+                return '<!doctype html><html><head><title>FollowupBrowse</title></head><body>FollowupBrowse</body></html>';
+            case '/other-win-unrelated':
+                return '<!doctype html><html><head><title>OtherWinUnrelated</title></head><body>OtherWinUnrelated</body></html>';
+            default:
+                return '<!doctype html><html><head><title>Fixture</title></head><body>Fixture</body></html>';
+        }
+    }
+
     beforeAll(async () => {
         server = http.createServer((req, res) => {
-            const urlObj = new URL(req.url, 'http://127.0.0.1');
-            const title = urlObj.searchParams.get('title') || urlObj.pathname.slice(1) || 'Fixture';
             res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-            res.end(`<!doctype html><html><head><title>${title}</title></head><body>${title}</body></html>`);
+            res.end(resolveFixtureHtml(req.url));
         });
         await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
         baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -82,7 +101,7 @@ describe('Audio Indicator, Shared Search History & Search Exemption (BASE-030)',
 
         // Keep `page` (sidepanel.html tab) active in headless Chrome so RAF polling
         // stays live; `bgTab` is inactive and must remain inactive when muted/unmuted.
-        const bgTab = await createTestTab('/background-audio?title=AudioFixture', false);
+        const bgTab = await createTestTab('/background-audio', false);
 
         await page.waitForSelector(`.tab-item[data-tab-id="${bgTab.id}"]`, { timeout: 15000 });
 
@@ -133,8 +152,12 @@ describe('Audio Indicator, Shared Search History & Search Exemption (BASE-030)',
         await page.reload({ waitUntil: 'domcontentloaded' });
         await page.waitForSelector('#search-box', { timeout: 15000 });
 
-        await createTestTab('/docs?title=alpha-history-target', false);
-        await page.waitForSelector('.tab-item', { timeout: 15000 });
+        const docTab = await createTestTab('/docs', false);
+        await page.waitForFunction(
+            (tId) => document.querySelector(`.tab-item[data-tab-id="${tId}"] .tab-title`)?.textContent === 'alpha-history-target',
+            { timeout: 15000, polling: 100 },
+            docTab.id
+        );
 
         // Typing alone must NOT pollute storage with half-typed prefixes
         await page.focus('#search-box');
@@ -231,8 +254,8 @@ describe('Audio Indicator, Shared Search History & Search Exemption (BASE-030)',
         await page.reload({ waitUntil: 'domcontentloaded' });
         await page.waitForSelector('#search-box', { timeout: 15000 });
 
-        const matchedTab = await createTestTab('/matched?title=exemption-match-keyword-page', false);
-        const unrelatedOldTab = await createTestTab('/old-unrelated?title=OldUnrelatedPage', false);
+        const matchedTab = await createTestTab('/matched', false);
+        const unrelatedOldTab = await createTestTab('/old-unrelated', false);
 
         await page.waitForFunction(
             (matchId, oldId) => {
@@ -265,13 +288,13 @@ describe('Audio Indicator, Shared Search History & Search Exemption (BASE-030)',
         );
 
         // Open a brand-new tab in the CURRENT window whose URL/title does NOT contain the search keyword
-        const childNewTab = await createTestTab('/followup-child?title=FollowupBrowse', false);
+        const childNewTab = await createTestTab('/followup-child', false);
 
         // Also open a tab in ANOTHER window whose URL/title does NOT contain the search keyword (PR #266 review #6a)
         const otherWinInfo = await page.evaluate(async (url) => {
             const w = await chrome.windows.create({ url, focused: false });
             return { windowId: w.id, tabId: w.tabs[0].id };
-        }, `${baseUrl}/other-win-unrelated?title=OtherWinUnrelated`);
+        }, `${baseUrl}/other-win-unrelated`);
         extraWindowIds.push(otherWinInfo.windowId);
 
         // Current window's new tab stays visible (exempted), while other window's new tab is NOT exempted!

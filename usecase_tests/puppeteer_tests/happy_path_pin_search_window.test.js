@@ -10,12 +10,31 @@ describe('Pin Search Results to Window & Bidirectional Merge (BASE-031)', () => 
     const extraWindowIds = new Set();
     const createdTabIds = new Set();
 
+    // Pure literal HTML switch (zero request dataflow into response body — CodeQL js/reflected-xss)
+    function resolveFixtureHtml(rawUrl) {
+        const pathname = new URL(rawUrl || '/', 'http://127.0.0.1').pathname;
+        switch (pathname) {
+            case '/pinquery-mail':
+                return '<!doctype html><html><head><title>PinqueryMail</title></head><body>PinqueryMail</body></html>';
+            case '/pinquery-hit-a':
+                return '<!doctype html><html><head><title>PinqueryHitA</title></head><body>PinqueryHitA</body></html>';
+            case '/pinquery-hit-b':
+                return '<!doctype html><html><head><title>PinqueryHitB</title></head><body>PinqueryHitB</body></html>';
+            case '/unrelated-stay':
+                return '<!doctype html><html><head><title>UnrelatedStay</title></head><body>UnrelatedStay</body></html>';
+            case '/followup-doc':
+                return '<!doctype html><html><head><title>FollowupDoc</title></head><body>FollowupDoc</body></html>';
+            case '/ws-doc':
+                return '<!doctype html><html><head><title>WorkspaceBoundDoc</title></head><body>WorkspaceBoundDoc</body></html>';
+            default:
+                return '<!doctype html><html><head><title>Fixture</title></head><body>Fixture</body></html>';
+        }
+    }
+
     beforeAll(async () => {
         server = http.createServer((req, res) => {
-            const urlObj = new URL(req.url, 'http://127.0.0.1');
-            const title = urlObj.searchParams.get('title') || urlObj.pathname.slice(1) || 'Fixture';
             res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-            res.end(`<!doctype html><html><head><title>${title}</title></head><body>${title}</body></html>`);
+            res.end(resolveFixtureHtml(req.url));
         });
         await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
         baseUrl = `http://127.0.0.1:${server.address().port}`;
@@ -65,23 +84,23 @@ describe('Pin Search Results to Window & Bidirectional Merge (BASE-031)', () => 
 
             const pinnedMatch = await chrome.tabs.create({
                 windowId,
-                url: `${rootUrl}/pinquery-mail?title=PinqueryMail`,
+                url: `${rootUrl}/pinquery-mail`,
                 pinned: true,
                 active: false,
             });
             const matchA = await chrome.tabs.create({
                 windowId,
-                url: `${rootUrl}/pinquery-hit-a?title=PinqueryHitA`,
+                url: `${rootUrl}/pinquery-hit-a`,
                 active: false,
             });
             const matchB = await chrome.tabs.create({
                 windowId,
-                url: `${rootUrl}/pinquery-hit-b?title=PinqueryHitB`,
+                url: `${rootUrl}/pinquery-hit-b`,
                 active: false,
             });
             const stayUnmatched = await chrome.tabs.create({
                 windowId,
-                url: `${rootUrl}/unrelated-stay?title=UnrelatedStay`,
+                url: `${rootUrl}/unrelated-stay`,
                 active: false,
             });
 
@@ -105,9 +124,12 @@ describe('Pin Search Results to Window & Bidirectional Merge (BASE-031)', () => 
         createdTabIds.add(seeded.matchBId);
         createdTabIds.add(seeded.stayUnmatchedId);
 
-        // Wait until all seeded tabs appear in the sidebar DOM
+        // Wait until all seeded tabs appear in the sidebar DOM with settled titles
         await page.waitForFunction(
-            (ids) => ids.every(id => !!document.querySelector(`.tab-item[data-tab-id="${id}"]`)),
+            (ids) => ids.every(id => {
+                const titleEl = document.querySelector(`.tab-item[data-tab-id="${id}"] .tab-title`);
+                return titleEl && titleEl.textContent && titleEl.textContent !== 'Loading...';
+            }),
             { timeout: 15000, polling: 100 },
             [seeded.pinnedMatchId, seeded.matchAId, seeded.matchBId, seeded.stayUnmatchedId]
         );
@@ -182,7 +204,7 @@ describe('Pin Search Results to Window & Bidirectional Merge (BASE-031)', () => 
         // 4. Open a follow-up child tab in the pinned window (URL does NOT contain "pinquery")
         //    AND open sidepanel.html inside the pinned window to exercise its top banner!
         const followupTabId = await page.evaluate(async ({ wId, rootUrl }) => {
-            const t = await chrome.tabs.create({ windowId: wId, url: `${rootUrl}/followup-doc?title=FollowupDoc`, active: false });
+            const t = await chrome.tabs.create({ windowId: wId, url: `${rootUrl}/followup-doc`, active: false });
             for (let i = 0; i < 60; i++) {
                 const cur = await chrome.tabs.get(t.id);
                 if (cur && cur.url && cur.url.startsWith('http://127.0.0.1:')) break;
@@ -319,7 +341,7 @@ describe('Pin Search Results to Window & Bidirectional Merge (BASE-031)', () => 
             const wsMod = await import('./modules/workspace/workspaceManager.js');
             await wsMod.initWorkspaces();
             const win = await chrome.windows.create({
-                url: `${rootUrl}/ws-doc?title=WorkspaceBoundDoc`,
+                url: `${rootUrl}/ws-doc`,
                 focused: false,
             });
             const tabId = win.tabs[0].id;
