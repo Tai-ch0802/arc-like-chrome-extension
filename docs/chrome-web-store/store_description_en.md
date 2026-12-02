@@ -16,6 +16,8 @@ Tired of getting lost in dozens of cluttered tabs? Craving the sleek, vertical t
 | Reading List integrated | ❌ | ✅ |
 | RSS subscriptions | ❌ | ✅ |
 | Cross-window tab view | ❌ | ✅ |
+| **Pin Search Results to Window + 1-Click Merge** | ❌ | ✅ |
+| **Shared Search History (Sidebar + ⌘⇧K)** | ❌ | ✅ |
 | **Workspaces (hibernate + restore, cross-device)** | ❌ | ✅ |
 | **Auto Grouping Rules (site → group routing)** | ❌ | ✅ |
 | **Auto-Archive + Snooze** | ❌ | ✅ |
@@ -63,12 +65,15 @@ Have thousands of bookmarks? No problem!
 ### 🪟 Cross-Window Management
 - **Window Overview**: View tabs from all open Chrome windows directly in the sidebar, not just the current one.
 - **Global Search**: Search results include tabs from all windows, allowing for instant navigation across your entire session.
+- **Pin Search Results & One-Click Merge**: Extract filtered search tabs into a dedicated window with zero page reload (preserving pinned tabs and Split View pairs), then merge any window back in one click — automatically bundled into a tab group named after your query, with 10-second undo.
 ### 🔍 Professional Grade Search
 Don't just search—find instantly.
 - **Multi-Keyword Filtering**: Supports space-separated keywords (e.g., "google docs work") for precise targeting.
 - **Domain Search**: Type a domain (like `github.com`) to instantly filter tabs and bookmarks from specific sources.
 - **Smart Highlighting**: Real-time highlighting of matched keywords keeps your visual focus clear.
 - **Every Section Covered**: Filtering, keyword highlighting and domain matching now span every sidebar section — including the new Archive.
+- **Shared Search History**: Focusing an empty search box reveals recent keyword chips synced live between the sidebar and `Cmd/Ctrl+Shift+K` Spotlight (ignoring half-typed prefixes and incognito searches).
+- **Follow-Up Tabs Stay Visible**: Newly opened tabs in the current window remain visible while a keyword filter is active until you clear or edit the search.
 
 ### 🗂️ Unified Workspace
 - **Vertical Tabs**: View full page titles, no longer compressed into tiny icons.
@@ -77,6 +82,7 @@ Don't just search—find instantly.
 - **Drag & Drop**: Intuitive management—move items effortlessly between tabs, groups, and bookmark folders.
 - **Drag to Save**: Drag a tab into the bookmarks area to save it instantly; drag a bookmark to the tabs area to open it.
 - **Reading List & RSS**: Your personal hub for article curation. Sync with the native Chrome Reading List, subscribe to RSS feeds, and manage everything in one place with smart deduplication and sorting.
+- **Tab Audio & One-Click Mute**: Always-visible speaker/mute button on audible or muted tabs (plus a speaker badge on collapsed tab groups and windows) so you can toggle mute without leaving your active tab.
 
 ### 🚦 Tab Autopilot (new)
 - **Auto Grouping Rules**: Right-click a tab once — every future tab from that site slides into its group the moment it loads. Full rule management in Settings, synced across devices.

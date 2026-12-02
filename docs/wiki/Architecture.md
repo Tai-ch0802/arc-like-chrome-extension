@@ -25,13 +25,15 @@
 ```
 modules/
 ├── (根層)             apiManager｜stateManager｜modalManager｜dragDropManager
-│                      searchManager｜keyboardManager｜aiManager｜rssManager
-│                      readingListManager｜icons（M3 圖示系統）｜uiManager（UI Facade）
+│                      searchManager｜searchHistoryStore｜keyboardManager｜aiManager
+│                      rssManager｜readingListManager｜icons（M3 圖示系統）｜uiManager（UI Facade）
 ├── ui/                tabRenderer｜bookmarkRenderer｜settingManager｜settingsBridge
 │   │                  customThemeManager｜backgroundImageManager｜aiGrouperUI｜aiCleanupUI
 │   │                  hoverSummarizeManager｜hoverTooltip｜bookmarkContextMenu
-│   │                  contextMenuManager｜driveSyncBadge｜otherWindowRenderer｜elements
+│   │                  contextMenuManager｜driveSyncBadge｜otherWindowRenderer
+│   │                  searchHistoryUI｜pinnedWindowBar｜elements
 │   └── tab/           tabListeners｜splitViewRenderer
+├── window/            pinnedWindowLogic（純函式）｜pinnedWindowStore（session DI）｜pinnedWindowService（SW 原子協調）
 ├── commandPalette/    dataProvider｜actions｜nlSearch｜panelBridge｜searchContext
 ├── spotlight/         spotlightController
 ├── workspace/         workspaceManager｜workspaceLifecycle（SW 常駐）｜workspaceUI
@@ -39,8 +41,8 @@ modules/
 ├── readingList/       summaryStore｜summaryRecorder
 ├── sync/              syncProvider（介面）｜driveAuth｜googleDriveProvider
 │                      syncLogic（純函式決策核心）｜syncEngine（DI 編排）
-└── utils/             colorUtils｜imageUtils｜textUtils｜searchUtils
-                       domUtils｜functionUtils｜iconUtils｜pageContentExtractor
+└── utils/             colorUtils｜imageUtils｜textUtils｜searchUtils｜searchHistory
+                       tabAudioUtils｜domUtils｜functionUtils｜iconUtils｜pageContentExtractor
 ```
 
 ## 架構不變式
@@ -59,7 +61,7 @@ modules/
 
 - `chrome.storage.sync`：**只剩** Workspace 身分 `wsMeta_<id>`（8KB/key 配額）。偏好設定自 ISSUE-257 起**不再**使用 sync 區：它只在同一 Google 帳號的 Chrome 之間同步，Dia 等 Chromium 分支沒有這個後端；舊的 flat key 保留不刪（未升級裝置仍讀），新版一律忽略。
 - `chrome.storage.local`：大型/本機資料。Workspace 快照存 `wsSnap_<id>`（schema v2，per-id key 使快照路徑零 sync 寫入）。RSS 訂閱清單 `rssSubscriptions`（自 sync 遷入，一次性 `rssMigratedFromSync` 旗標；不刪舊 sync key 以免 wipe 未升級裝置）、去重 hash `rssFetchedHashes`、刪除 tombstone `rssTombstones` 均存此。**偏好設定**每個 key 一筆 `pref_<name> = { v, t }`（`modules/prefs/prefsStore.js`；一次性 `prefsMigratedFromSync` 做種，defaults 永不落地）。閱讀清單同步側車 `readingListSyncMeta` / `readingListTombstones`。每裝置能力旗標 `tabGroupsUnsupported` / `sidePanelUnavailable`、auth 模式 `driveAuthMode` 與 web token `driveWebAuth` 亦在此且**永不同步**。
-- `chrome.storage.session`：跨 context 的暫態旗標（如 panelBridge）。
+- `chrome.storage.session`：跨 context 的暫態旗標（如 panelBridge、Spotlight 來源視窗 `spotlightOriginWindowId`，以及單次瀏覽器執行期的釘選搜尋視窗映射 `pinnedSearchWindows`——重啟自動歸零以防回收 `windowId` 碰撞）。
 - 多 context 寫同一 key 時**必須 read→merge→write（delta 合併）**，嚴禁全表覆寫——曾發生 debounced reload 後全表寫入清空綁定的事故；RSS `rssFetchedHashes` 曾因 side panel 陳舊快照全表覆寫導致去重失效，已改為序列化 union 寫入（`rssManager` `hashWriteChain`）。
 
 ## 非 Chrome 瀏覽器（Dia）相容

@@ -58,12 +58,15 @@ Para un ejemplo práctico del proceso de desarrollo, consulte el [Issue #30](htt
 ### 🪟 Gestión de varias ventanas
 - **Resumen de ventanas**: Visualiza las pestañas de todas las ventanas de Chrome abiertas directamente en la barra lateral, no solo de la ventana actual.
 - **Búsqueda global**: Los resultados de la búsqueda incluyen pestañas de todas las ventanas, lo que permite una navegación instantánea por toda tu sesión.
+- **Fijar búsqueda en ventana y fusión en un clic**: Extrae las pestañas filtradas a una ventana dedicada sin recargar páginas (respetando pestañas fijadas y vista dividida) y vuelve a combinarlas en un clic agrupadas bajo el término buscado, con 10 s para deshacer.
 
 ### 🔍 Búsqueda de nivel profesional
 No solo busques, encuentra al instante.
 - **Filtrado por múltiples palabras clave**: Admite palabras clave separadas por espacios (p. ej., "google docs trabajo") para un objetivo preciso.
 - **Búsqueda por dominio**: Escribe un dominio (como `github.com`) para filtrar al instante pestañas y marcadores de fuentes específicas.
 - **Resaltado inteligente**: El resaltado en tiempo real de las palabras clave coincidentes mantiene clara tu atención visual.
+- **Historial compartido de búsquedas**: Al enfocar el cuadro vacío aparecen chips de búsquedas recientes sincronizados en vivo entre la barra lateral y Spotlight (`Cmd/Ctrl+Shift+K`), sin guardar texto a medio escribir ni incógnito.
+- **Pestañas nuevas visibles al filtrar**: Las pestañas abiertas en la ventana actual durante un filtro activo siguen visibles hasta limpiar o editar la búsqueda.
 
 ### 🗂️ Espacio de trabajo unificado
 - **Pestañas verticales**: Visualiza los títulos de página completos, sin compresión.
@@ -71,6 +74,7 @@ No solo busques, encuentra al instante.
 - **Nombramiento personalizado de ventanas**: Asigna nombres personalizados a tus ventanas (p. ej., "Trabajo", "Personal") para un contexto más claro.
 - **Arrastrar y soltar**: Gestión intuitiva: mueve elementos sin esfuerzo entre pestañas, grupos y carpetas de marcadores.
 - **Arrastrar para guardar**: Arrastra una pestaña al área de marcadores para guardarla al instante; arrastra un marcador al área de pestañas para abrirlo.
+- **Audio en pestañas y silencio en un clic**: Botón permanente de altavoz/silencio en pestañas con sonido o silenciadas (más insignia en grupos y ventanas contraídos) para silenciar sin dejar tu pestaña activa.
 
 ### 🎨 Diseño Premium
 - **Modo enfoque**: Un elegante tema oscuro con un contraste cuidadosamente ajustado para reducir la fatiga visual.

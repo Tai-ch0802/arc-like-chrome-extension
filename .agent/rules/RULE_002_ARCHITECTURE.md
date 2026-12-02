@@ -32,9 +32,10 @@ description: 專案架構不變式與模組地圖
 
 | 目錄 | 內容 |
 |---|---|
-| `modules/` 根層 | 單檔管理器：apiManager / stateManager / modalManager / dragDropManager / searchManager / keyboardManager / aiManager / rssManager / readingListManager / icons / uiManager |
-| `modules/ui/` | 渲染與 UI 元件（tabRenderer、bookmarkRenderer、settingManager、settingsBridge、customThemeManager、backgroundImageManager、aiGrouperUI、aiCleanupUI、hoverSummarize*、contextMenu*、driveSyncBadge…） |
+| `modules/` 根層 | 單檔管理器：apiManager / stateManager / modalManager / dragDropManager / searchManager / searchHistoryStore / keyboardManager / aiManager / rssManager / readingListManager / icons / uiManager |
+| `modules/ui/` | 渲染與 UI 元件（tabRenderer、bookmarkRenderer、settingManager、settingsBridge、customThemeManager、backgroundImageManager、aiGrouperUI、aiCleanupUI、hoverSummarize*、contextMenu*、driveSyncBadge、searchHistoryUI、pinnedWindowBar…） |
 | `modules/ui/tab/` | 分頁事件監聽與 Split View 渲染 |
+| `modules/window/` | 釘選搜尋視窗與跨視窗整併：pinnedWindowLogic（純函式）/ pinnedWindowStore（session DI）/ pinnedWindowService（SW 原子協調） |
 | `modules/commandPalette/` | Spotlight 資料層：dataProvider / actions / nlSearch / panelBridge / searchContext |
 | `modules/spotlight/` | Spotlight 彈窗控制器 |
 | `modules/workspace/` | workspaceManager（CRUD+儲存）/ workspaceLifecycle（SW 常駐快照與重綁）/ workspaceUI |

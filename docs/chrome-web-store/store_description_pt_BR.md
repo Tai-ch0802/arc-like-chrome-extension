@@ -41,12 +41,15 @@ Have thousands of bookmarks? No problem!
 ### 🪟 Cross-Window Management
 - **Window Overview**: View tabs from all open Chrome windows directly in the sidebar, not just the current one.
 - **Global Search**: Search results include tabs from all windows, allowing for instant navigation across your entire session.
+- **Fixar busca em janela e mesclar com 1 clique**: Extraia as guias filtradas para uma janela dedicada sem recarregar páginas (preservando guias fixadas e tela dividida) e mescle tudo de volta em um grupo com o nome da busca (desfazer em 10s).
 ### 🔍 Pesquisa de Nível Profissional
 Não apenas pesquise — encontre instantaneamente.
 - **Filtragem Multi-Palavra-Chave**: Suporta palavras-chave separadas por espaço (ex: "google docs trabalho") para segmentação precisa.
 - **Pesquisa de Domínio**: Digite um domínio (como `github.com`) para filtrar instantaneamente abas e favoritos de fontes específicas.
 - **Destaque Inteligente**: O destaque em tempo real das palavras-chave correspondentes mantém seu foco visual claro.
 - **Todas as seções cobertas**: Filtragem, destaque e correspondência de domínio agora abrangem todas as seções da barra lateral — incluindo o novo Arquivo.
+- **Histórico compartilhado de buscas**: Ao focar o campo vazio surgem chips recentes sincronizados em tempo real entre a barra lateral e o Spotlight (`Cmd/Ctrl+Shift+K`), ignorando digitação incompleta e janelas anônimas.
+- **Novas guias visíveis ao filtrar**: Novas guias abertas na janela atual durante um filtro ativo continuam visíveis até limpar ou editar a busca.
 
 ### 🗂️ Espaço de Trabalho Unificado
 - **Abas Verticais**: Veja títulos de páginas completos, não mais compactados em ícones minúsculos.
@@ -55,6 +58,7 @@ Não apenas pesquise — encontre instantaneamente.
 - **Arrastar e Soltar**: Gerenciamento intuitivo — mova itens sem esforço entre abas, grupos e pastas de favoritos.
 - **Arrastar para Salvar**: Arraste uma aba para a área de favoritos para salvá-la instantaneamente; arraste um favorito para a área de abas para abri-lo.
 - **Lista de Leitura & RSS**: Seu hub pessoal de curadoria de artigos. Sincronize com a Lista de Leitura nativa do Chrome, assine feeds RSS e gerencie tudo em um só lugar com deduplicação e ordenação inteligentes.
+- **Áudio da guia e mudo em 1 clique**: Botão permanente de alto-falante/mudo nas guias com som ou silenciadas (além de selo em grupos e janelas recolhidos) para alternar o som sem sair da guia ativa.
 
 ### 🚦 Piloto automático de abas (novo)
 - **Regras de agrupamento automático**: Clique com o botão direito uma vez — toda nova aba daquele site entra no grupo assim que carrega. Gerenciamento completo de regras nas Configurações, sincronizadas entre dispositivos.

@@ -41,12 +41,15 @@ Have thousands of bookmarks? No problem!
 ### 🪟 Cross-Window Management
 - **Window Overview**: View tabs from all open Chrome windows directly in the sidebar, not just the current one.
 - **Global Search**: Search results include tabs from all windows, allowing for instant navigation across your entire session.
+- **Ghim kết quả tìm kiếm thành cửa sổ & gộp một chạm**: Tách các thẻ đang lọc sang cửa sổ riêng không tải lại trang (giữ nguyên thẻ ghim và cặp chia đôi màn hình), sau đó gộp lại thành nhóm mang tên từ khóa kèm hoàn tác 10 giây.
 ### 🔍 Tìm kiếm Cấp Chuyên nghiệp
 Đừng chỉ tìm kiếm—hãy tìm thấy ngay lập tức.
 - **Lọc Đa Từ khóa**: Hỗ trợ các từ khóa phân tách bằng dấu cách (ví dụ: "google docs công việc") để nhắm mục tiêu chính xác.
 - **Tìm kiếm Tên miền**: Nhập tên miền (như `github.com`) để lọc ngay lập tức các tab và dấu trang từ các nguồn cụ thể.
 - **Làm nổi bật Thông minh**: Làm nổi bật thời gian thực các từ khóa phù hợp giữ cho tiêu điểm hình ảnh của bạn rõ ràng.
 - **Phủ khắp mọi mục**: Lọc, tô sáng và khớp tên miền giờ áp dụng cho mọi mục của thanh bên — kể cả mục "Lưu trữ" mới.
+- **Lịch sử tìm kiếm dùng chung**: Nhấp ô tìm kiếm trống để mở các thẻ từ khóa gần đây đồng bộ trực tiếp giữa thanh bên và Spotlight (`Cmd/Ctrl+Shift+K`), không lưu từ gõ dở hay ẩn danh.
+- **Giữ hiển thị thẻ mới khi lọc**: Thẻ mới mở trong cửa sổ hiện tại khi bộ lọc đang bật vẫn hiển thị cho đến khi xóa hoặc sửa từ khóa.
 
 ### 🗂️ Không gian làm việc Thống nhất
 - **Tab Dọc**: Xem tiêu đề trang đầy đủ, không còn bị nén thành các biểu tượng nhỏ.
@@ -55,6 +58,7 @@ Have thousands of bookmarks? No problem!
 - **Kéo để Lưu**: Kéo một tab vào khu vực dấu trang để lưu ngay lập tức; kéo một dấu trang vào khu vực tab để mở nó.
 - **Danh sách đọc & RSS**: Trung tâm quản lý bài viết cá nhân của bạn. Đồng bộ hóa với Danh sách đọc gốc của Chrome, đăng ký nguồn cấp dữ liệu RSS và quản lý mọi thứ ở một nơi với tính năng khử trùng lặp và sắp xếp thông minh.
 - **Đặt tên cửa sổ tùy chỉnh**: Gán tên tùy chỉnh cho các cửa sổ của bạn (ví dụ: "Công việc", "Cá nhân") để có ngữ cảnh rõ ràng hơn.
+- **Chỉ báo âm thanh & tắt tiếng một chạm**: Nút loa luôn hiển thị trên thẻ đang phát tiếng hoặc tắt tiếng (kèm huy hiệu ở nhóm và cửa sổ thu gọn) giúp bật/tắt tiếng không cần rời thẻ đang xem.
 
 ### 🚦 Chế độ lái tự động cho thẻ (mới)
 - **Quy tắc nhóm tự động**: Nhấp chuột phải thiết lập một lần — mọi thẻ mới từ trang đó sẽ tự vào nhóm ngay khi tải. Quản lý quy tắc đầy đủ trong Cài đặt, đồng bộ giữa các thiết bị.

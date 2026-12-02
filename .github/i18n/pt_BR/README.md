@@ -58,12 +58,15 @@ Tem milhares de favoritos? Sem problemas!
 ### 🪟 Gerenciamento entre Janelas
 - **Visão Geral das Janelas**: Visualize abas de todas as janelas abertas do Chrome diretamente na barra lateral, não apenas da janela atual.
 - **Busca Global**: Os resultados da pesquisa incluem abas de todas as janelas, permitindo navegação instantânea em toda a sua sessão.
+- **Fixar busca em janela e mesclar com 1 clique**: Extraia as guias filtradas para uma janela dedicada sem recarregar páginas (preservando guias fixadas e tela dividida) e mescle tudo de volta em um grupo com o nome da busca (desfazer em 10s).
 
 ### 🔍 Busca de Nível Profissional
 Não apenas pesquise — encontre instantaneamente.
 - **Filtragem por múltiplas palavras-chave**: Suporte a palavras-chave separadas por espaços (ex: "google docs trabalho") para segmentação precisa.
 - **Busca por domínio**: Digite um domínio (como `github.com`) para filtrar instantaneamente abas e favoritos de fontes específicas.
 - **Destaque inteligente**: O destaque em tempo real das palavras-chave correspondentes mantém seu foco visual claro.
+- **Histórico compartilhado de buscas**: Ao focar o campo vazio surgem chips recentes sincronizados em tempo real entre a barra lateral e o Spotlight (`Cmd/Ctrl+Shift+K`), ignorando digitação incompleta e janelas anônimas.
+- **Novas guias visíveis ao filtrar**: Novas guias abertas na janela atual durante um filtro ativo continuam visíveis até limpar ou editar a busca.
 
 ### 🗂️ Espaço de Trabalho Unificado
 - **Abas verticais**: Veja os títulos completos das páginas, sem compressão.
@@ -71,6 +74,7 @@ Não apenas pesquise — encontre instantaneamente.
 - **Nomenclatura personalizada de janelas**: Atribua nomes personalizados às suas janelas (ex: "Trabalho", "Pessoal") para um contexto mais claro.
 - **Arrastar e Soltar**: Gerenciamento intuitivo — mova itens facilmente entre abas, grupos e pastas de favoritos.
 - **Arrastar para Salvar**: Arraste uma aba para a área de favoritos para salvá-la instantaneamente; arraste um favorito para a área de abas para abri-lo.
+- **Áudio da guia e mudo em 1 clique**: Botão permanente de alto-falante/mudo nas guias com som ou silenciadas (além de selo em grupos e janelas recolhidos) para alternar o som sem sair da guia ativa.
 
 ### 🎨 Design Premium
 - **Modo Foco**: Um tema escuro elegante com contraste cuidadosamente ajustado para reduzir a fadiga ocular.
