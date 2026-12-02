@@ -177,6 +177,33 @@ export function renderOtherWindowsSection(otherWindows, currentWindowId, allGrou
     // Spotlight popup should not appear here), and windows with no tabs.
     const windowsToShow = otherWindows.filter(w => w.id !== currentWindowId && w.type === 'normal' && w.tabs && w.tabs.length > 0);
 
+    // Preserve keyboard focus inside #other-windows-list across full rebuilds
+    // so background tab/window events (`debouncedUpdateTabList`) never reset
+    // `document.activeElement` to `<body>` mid-navigation.
+    let restoreFocusSelector = null;
+    const activeEl = document.activeElement;
+    if (activeEl && otherWindowsList.contains(activeEl)) {
+        const folder = activeEl.closest('.window-folder[data-window-id]');
+        const tabRow = activeEl.closest('.tab-item[data-tab-id]');
+        if (folder) {
+            const wid = folder.dataset.windowId;
+            if (activeEl.classList.contains('window-merge-btn')) {
+                restoreFocusSelector = `.window-folder[data-window-id="${wid}"] .window-merge-btn`;
+            } else if (activeEl.classList.contains('window-edit-btn')) {
+                restoreFocusSelector = `.window-folder[data-window-id="${wid}"] .window-edit-btn`;
+            } else {
+                restoreFocusSelector = `.window-folder[data-window-id="${wid}"]`;
+            }
+        } else if (tabRow) {
+            const tid = tabRow.dataset.tabId;
+            if (activeEl.classList.contains('tab-audio-btn')) {
+                restoreFocusSelector = `.tab-item[data-tab-id="${tid}"] .tab-audio-btn`;
+            } else {
+                restoreFocusSelector = `.tab-item[data-tab-id="${tid}"]`;
+            }
+        }
+    }
+
     otherWindowsList.innerHTML = '';
 
     if (windowsToShow.length === 0) return;
@@ -450,4 +477,10 @@ export function renderOtherWindowsSection(otherWindows, currentWindowId, allGrou
         fragment.appendChild(folderContent);
     });
     otherWindowsList.appendChild(fragment);
+    if (restoreFocusSelector) {
+        const nextFocusTarget = otherWindowsList.querySelector(restoreFocusSelector);
+        if (nextFocusTarget) {
+            nextFocusTarget.focus({ preventScroll: true });
+        }
+    }
 }
