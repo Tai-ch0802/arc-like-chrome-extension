@@ -70,12 +70,15 @@ Have thousands of bookmarks? No problem!
 ### 🪟 Cross-Window Management
 - **Window Overview**: View tabs from all open Chrome windows directly in the sidebar, not just the current one.
 - **Global Search**: Search results include tabs from all windows, allowing for instant navigation across your entire session.
+- **Pin Search Results & One-Click Merge**: Extract filtered search tabs into a dedicated window with zero page reload (preserving pinned tabs and Split View pairs), then merge any window back in one click — automatically bundled into a tab group named after your query, with 10-second undo.
 
 ### 🔍 Professional Grade Search
 Don't just search—find instantly.
 - **Multi-Keyword Filtering**: Supports space-separated keywords (e.g., "google docs work") for precise targeting.
 - **Domain Search**: Type a domain (like `github.com`) to instantly filter tabs and bookmarks from specific sources.
 - **Smart Highlighting**: Real-time highlighting of matched keywords keeps your visual focus clear.
+- **Shared Search History**: Focusing an empty search box reveals recent keyword chips synced live between the sidebar and `Cmd/Ctrl+Shift+K` Spotlight (ignoring half-typed prefixes and incognito searches).
+- **Follow-Up Tabs Stay Visible**: Newly opened tabs in the current window remain visible while a keyword filter is active until you clear or edit the search.
 
 ### 🗂️ Unified Workspace
 - **Vertical Tabs**: View full page titles, no longer compressed into tiny icons.
@@ -83,6 +86,7 @@ Don't just search—find instantly.
 - **Custom Window Naming**: Assign custom names to your windows (e.g., "Work", "Personal") for clearer context.
 - **Drag & Drop**: Intuitive management—move items effortlessly between tabs, groups, and bookmark folders.
 - **Drag to Save**: Drag a tab into the bookmarks area to save it instantly; drag a bookmark to the tabs area to open it.
+- **Tab Audio & One-Click Mute**: Always-visible speaker/mute button on audible or muted tabs (plus a speaker badge on collapsed tab groups and windows) so you can toggle mute without leaving your active tab.
 
 ### 🎨 Premium Design
 - **Focus Mode**: A sleek dark theme with carefully tuned contrast to reduce eye strain.
@@ -123,6 +127,8 @@ Chrome's native vertical tabs (rolled out 2025) handle "show tabs vertically" �
 | **Reading List in panel** | ✅ Built-in | ❌ | ❌ |
 | **RSS Subscriptions** | ✅ | ❌ | ❌ |
 | **Cross-Window Search** | ✅ | ❌ | ⚠️ Varies |
+| **Pin Search to Window + 1-Click Merge** | ✅ Auto-grouped | ❌ | ❌ |
+| **Shared Search History (Sidebar + ⌘⇧K)** | ✅ | ❌ | ❌ |
 | **Workspaces (hibernate + restore)** | ✅ Cross-device | ❌ | ⚠️ Varies |
 | **Linked Tabs** (bookmark ↔ open tab) | ✅ | ❌ | ❌ |
 | **AI Auto Group Naming** | ✅ Local Nano / BYO cloud | ❌ | ❌ |

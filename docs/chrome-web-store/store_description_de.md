@@ -41,12 +41,15 @@ Haben Sie Tausende von Lesezeichen? Kein Problem!
 ### 🪟 Fensterübergreifende Verwaltung (Cross-Window Management)
 - **Fensterübersicht**: Sehen Sie Tabs aus allen geöffneten Chrome-Fenstern direkt in der Seitenleiste.
 - **Globale Suche**: Suchergebnisse umfassen Tabs aus allen Fenstern für eine sofortige Navigation.
+- **Suchergebnisse als Fenster anheften & Ein-Klick-Zusammenführung**: Gefilterte Tabs ohne Neuladen in ein eigenes Fenster auslagern (angeheftete Tabs und Split-View-Paare bleiben erhalten) und später per Klick als nach dem Suchbegriff benannte Tab-Gruppe wieder zusammenführen (inkl. 10s-Rückgängig).
 ### 🔍 Suche auf Profi-Niveau
 Suchen Sie nicht nur – finden Sie sofort.
 - **Multi-Keyword-Filterung**: Unterstützt durch Leerzeichen getrennte Schlüsselwörter (z. B. "google docs arbeit") für präzises Targeting.
 - **Domain-Suche**: Geben Sie eine Domain ein (wie `github.com`), um Tabs und Lesezeichen von bestimmten Quellen sofort zu filtern.
 - **Intelligente Hervorhebung**: Echtzeit-Hervorhebung passender Schlüsselwörter hält Ihren visuellen Fokus klar.
 - **Alle Bereiche abgedeckt**: Filterung, Hervorhebung und Domain-Abgleich erfassen jetzt jeden Bereich der Seitenleiste — einschließlich des neuen Archivs.
+- **Gemeinsamer Suchverlauf**: Im leeren Suchfeld erscheinen letzte Suchbegriffe als Chips, live synchronisiert zwischen Seitenleiste und `Cmd/Ctrl+Shift+K` Spotlight (keine unvollständigen Eingaben oder Inkognito-Suchen).
+- **Folgetabs bleiben sichtbar**: Während eines aktiven Filters im aktuellen Fenster neu geöffnete Tabs bleiben sichtbar, bis die Suche geleert oder bearbeitet wird.
 
 ### 🗂️ Einheitlicher Arbeitsbereich
 - **Vertikale Tabs**: Sehen Sie vollständige Seitentitel, nicht mehr in winzige Symbole gepresst.
@@ -55,6 +58,7 @@ Suchen Sie nicht nur – finden Sie sofort.
 - **Drag & Drop**: Intuitive Verwaltung – verschieben Sie Elemente mühelos zwischen Tabs, Gruppen und Lesezeichenordnern.
 - **Drag to Save**: Ziehen Sie einen Tab in den Lesezeichenbereich, um ihn sofort zu speichern; ziehen Sie ein Lesezeichen in den Tabbereich, um es zu öffnen.
 - **Leseliste & RSS**: Ihr persönlicher Hub für die Artikel-Kuratierung. Synchronisieren Sie mit der nativen Chrome-Leseliste, abonnieren Sie RSS-Feeds und verwalten Sie alles an einem Ort mit intelligenter Duplikaterkennung und Sortierung.
+- **Tab-Audio & Ein-Klick-Stummschaltung**: Dauerhaft sichtbare Lautsprecher-/Stummschaltfläche bei aktiven Audio-/Video-Tabs (plus Symbol auf eingeklappten Gruppen und Fenstern) zum Stummschalten ohne Tab-Wechsel.
 
 ### 🚦 Tab-Autopilot (neu)
 - **Automatische Gruppierungsregeln**: Einmal per Rechtsklick festlegen — künftig wandert jeder neue Tab dieser Website beim Laden automatisch in die gewählte Gruppe. Vollständige Regelverwaltung in den Einstellungen, geräteübergreifend synchronisiert.

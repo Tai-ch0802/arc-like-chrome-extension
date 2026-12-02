@@ -41,12 +41,15 @@ Hemos reinventado Chrome por completo, introduciendo un panel lateral moderno qu
 ### 🪟 Gestión entre Ventanas (Cross-Window Management)
 - **Visión General de Ventanas**: Vea pestañas de todas las ventanas abiertas de Chrome directamente en la barra lateral.
 - **Búsqueda Global**: Los resultados de búsqueda incluyen pestañas de todas las ventanas para una navegación instantánea.
+- **Fijar búsqueda en ventana y fusión en un clic**: Extrae las pestañas filtradas a una ventana dedicada sin recargar páginas (respetando pestañas fijadas y vista dividida) y vuelve a combinarlas en un clic agrupadas bajo el término buscado, con 10 s para deshacer.
 ### 🔍 Búsqueda de Grado Profesional
 No solo busques, encuentra al instante.
 - **Filtrado Multi-Palabra Clave**: Soporta palabras clave separadas por espacios (ej. "google docs trabajo") para una precisión exacta.
 - **Búsqueda por Dominio**: Escribe un dominio (como `github.com`) para filtrar instantáneamente pestañas y marcadores de fuentes específicas.
 - **Resaltado Inteligente**: El resaltado en tiempo real de las palabras clave coincidentes mantiene tu enfoque visual claro.
 - **Cobertura total**: El filtrado, el resaltado y la coincidencia de dominios abarcan ahora todas las secciones de la barra lateral — incluido el nuevo Archivo.
+- **Historial compartido de búsquedas**: Al enfocar el cuadro vacío aparecen chips de búsquedas recientes sincronizados en vivo entre la barra lateral y Spotlight (`Cmd/Ctrl+Shift+K`), sin guardar texto a medio escribir ni incógnito.
+- **Pestañas nuevas visibles al filtrar**: Las pestañas abiertas en la ventana actual durante un filtro activo siguen visibles hasta limpiar o editar la búsqueda.
 
 ### 🗂️ Espacio de Trabajo Unificado
 - **Pestañas Verticales**: Ve los títulos completos de las páginas, ya no comprimidos en iconos diminutos.
@@ -55,6 +58,7 @@ No solo busques, encuentra al instante.
 - **Arrastrar y Soltar**: Gestión intuitiva: mueve elementos sin esfuerzo entre pestañas, grupos y carpetas de marcadores.
 - **Arrastrar para Guardar**: Arrastra una pestaña al área de marcadores para guardarla al instante; arrastra un marcador al área de pestañas para abrirlo.
 - **Lista de lectura y RSS**: Tu centro personal de curación de artículos. Sincroniza con la lista de lectura nativa de Chrome, suscríbete a canales RSS y gestiónalo todo en un solo lugar con deduplicación y ordenación inteligentes.
+- **Audio en pestañas y silencio en un clic**: Botón permanente de altavoz/silencio en pestañas con sonido o silenciadas (más insignia en grupos y ventanas contraídos) para silenciar sin dejar tu pestaña activa.
 
 ### 🚦 Piloto automático de pestañas (nuevo)
 - **Reglas de agrupación automática**: Haz clic derecho una vez — cada nueva pestaña de ese sitio entrará en su grupo en cuanto cargue. Gestión completa de reglas en Ajustes, sincronizadas entre dispositivos.

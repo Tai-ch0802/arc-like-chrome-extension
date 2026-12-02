@@ -35,6 +35,8 @@ describe('Newswire Section (BASE-016 N1)', () => {
         optionsPage = await browser.newPage();
         await optionsPage.goto(`chrome-extension://${extensionId}/options.html`, { waitUntil: 'domcontentloaded' });
         await optionsPage.waitForSelector('#opt-nav', { timeout: 15000 });
+        // Keep sidepanel page in foreground so Puppeteer's default RAF polling is never background-throttled
+        await page.bringToFront();
     }, 120000);
 
     afterAll(async () => {

@@ -46,9 +46,14 @@ describe('Pin Search Results to Window & Bidirectional Merge (BASE-031)', () => 
         await page.waitForSelector('#tab-list', { timeout: 15000 });
     }, 120000);
 
-    afterAll(async () => {
+    afterEach(async () => {
         try {
             await page.evaluate(async (winIds, tabIds) => {
+                const box = document.getElementById('search-box');
+                if (box && box.value !== '') {
+                    box.value = '';
+                    box.dispatchEvent(new Event('input', { bubbles: true }));
+                }
                 for (const wid of winIds) {
                     await chrome.windows.remove(wid).catch(() => {});
                 }
@@ -59,6 +64,11 @@ describe('Pin Search Results to Window & Bidirectional Merge (BASE-031)', () => 
                 await chrome.storage.local.remove(['searchHistory']);
             }, [...extraWindowIds], [...createdTabIds]);
         } catch { /* ignore */ }
+        extraWindowIds.clear();
+        createdTabIds.clear();
+    });
+
+    afterAll(async () => {
         await teardownBrowser(browser);
         if (server) {
             await new Promise((resolve) => server.close(() => resolve()));
@@ -214,14 +224,15 @@ describe('Pin Search Results to Window & Bidirectional Merge (BASE-031)', () => 
         }, { wId: pinnedWindowId, rootUrl: baseUrl });
         createdTabIds.add(followupTabId);
 
+        const panelTagUrl = `${sidePanelUrl}#pinned-win-${pinnedWindowId}`;
         const pinnedPanelTargetPromise = browser.waitForTarget(
-            t => t.type() === 'page' && t.url() === `${sidePanelUrl}#pinned-win`,
+            t => t.type() === 'page' && t.url() === panelTagUrl,
             { timeout: 15000 }
         );
         const pinnedPanelTabId = await page.evaluate(async ({ wId, url }) => {
-            const t = await chrome.tabs.create({ windowId: wId, url: `${url}#pinned-win`, active: true });
+            const t = await chrome.tabs.create({ windowId: wId, url, active: true });
             return t.id;
-        }, { wId: pinnedWindowId, url: sidePanelUrl });
+        }, { wId: pinnedWindowId, url: panelTagUrl });
         createdTabIds.add(pinnedPanelTabId);
 
         const pinnedPanelTarget = await pinnedPanelTargetPromise;
@@ -275,10 +286,14 @@ describe('Pin Search Results to Window & Bidirectional Merge (BASE-031)', () => 
         await page.click('#toast-undo-btn');
 
         const undoneInfo = await page.waitForFunction(
-            async (origWId, aId, fId) => {
-                const a = await chrome.tabs.get(aId).catch(() => null);
-                const f = await chrome.tabs.get(fId).catch(() => null);
-                if (!a || !f || a.windowId === origWId || a.windowId !== f.windowId) return null;
+            async (origWId, aId, bId, fId) => {
+                const [a, b, f] = await Promise.all([
+                    chrome.tabs.get(aId).catch(() => null),
+                    chrome.tabs.get(bId).catch(() => null),
+                    chrome.tabs.get(fId).catch(() => null),
+                ]);
+                if (!a || !b || !f || a.windowId === origWId) return null;
+                if (a.windowId !== b.windowId || a.windowId !== f.windowId) return null;
                 const row = document.querySelector(`.window-folder.is-pinned-window[data-window-id="${a.windowId}"]`);
                 if (!row) return null;
                 return { restoredWindowId: a.windowId };
@@ -286,6 +301,7 @@ describe('Pin Search Results to Window & Bidirectional Merge (BASE-031)', () => 
             { timeout: 15000, polling: 100 },
             originWinId,
             seeded.matchAId,
+            seeded.matchBId,
             followupTabId
         ).then(h => h.jsonValue());
 
@@ -299,10 +315,10 @@ describe('Pin Search Results to Window & Bidirectional Merge (BASE-031)', () => 
             row?.focus();
         }, restoredWindowId);
         await page.keyboard.press('ArrowRight');
-        const activeIsMergeBtn = await page.evaluate(
-            () => document.activeElement?.classList.contains('window-merge-btn') === true
+        await page.waitForFunction(
+            () => document.activeElement?.classList.contains('window-merge-btn') === true,
+            { timeout: 5000, polling: 100 }
         );
-        expect(activeIsMergeBtn).toBe(true);
         await page.keyboard.press('Enter');
 
         await page.waitForFunction(
