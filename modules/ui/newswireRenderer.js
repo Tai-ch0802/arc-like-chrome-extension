@@ -228,8 +228,11 @@ export async function initNewswireSection() {
     els.markReadBtn.addEventListener('click', markSeenNow);
     els.clearBtn.addEventListener('click', () => {
         // 一鍵清除:快訊為短暫流水非使用者資料,不做確認對話框(BASE-017);
-        // 實際清空等 SW 廣播 newswire:cleared,多個 sidepanel 一致。
-        api.sendRuntimeMessage({ action: 'newswire:clear' }).catch(() => {});
+        // SW 廣播 newswire:cleared 同步其他面板,發起端亦於收到 ok ack 時冪等套用
+        // onCleared(),防止 SW 自 idle 喚醒瞬間廣播偶發丟失(同 BASE-018 診斷)。
+        api.sendRuntimeMessage({ action: 'newswire:clear' })
+            .then((res) => { if (res && res.ok) onCleared(); })
+            .catch(() => {});
     });
     els.emptyCta.addEventListener('click', () => api.openOptionsPage());
 
