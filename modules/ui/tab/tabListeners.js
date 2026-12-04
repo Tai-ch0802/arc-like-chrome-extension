@@ -58,6 +58,9 @@ export function initTabListeners(container, deps) {
             } else if (action === 'add-to-group') {
                 const cb = deps.getAddToGroupCallback();
                 if (cb) cb(tab.id);
+            } else if (action === 'toggle-mute') {
+                const currentlyMuted = Boolean(tab.mutedInfo && tab.mutedInfo.muted);
+                await api.updateTab(tab.id, { muted: !currentlyMuted });
             } else if (action === 'add-to-bookmark') {
                 const modal = await import('../../modalManager.js');
                 const result = await modal.showAddToBookmarkDialog({
@@ -76,10 +79,15 @@ export function initTabListeners(container, deps) {
             const header = groupData.element;
             const content = header.nextElementSibling;
             const arrow = header.querySelector('.tab-group-arrow');
+            const audioBadge = header.querySelector('.group-audio-indicator');
 
             const newCollapsedState = !groupData.collapsed;
             content.style.display = newCollapsedState ? 'none' : 'block';
             if (arrow) arrow.classList.toggle('is-collapsed', newCollapsedState);
+            if (audioBadge) {
+                const hasPlaying = header.dataset.hasPlayingChild === 'true';
+                audioBadge.classList.toggle('hidden', !(newCollapsedState && hasPlaying));
+            }
             header.setAttribute('aria-expanded', (!newCollapsedState).toString());
             header.dataset.collapsed = newCollapsedState ? 'true' : 'false';
 

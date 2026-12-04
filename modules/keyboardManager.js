@@ -90,9 +90,12 @@ function handleKeyDown(e) {
 }
 
 function getFocusableButtons(rowItem) {
-    // Select all button elements or specific classes acting as buttons
-    // Note: CSS classes for buttons vary between tabs and bookmarks
-    return Array.from(rowItem.querySelectorAll('button, .bookmark-edit-btn, .bookmark-close-btn, .add-to-bookmark-btn, .close-btn, .add-to-group-btn'));
+    // Select all visible button elements or specific classes acting as buttons.
+    // Hidden controls (e.g. .tab-audio-btn on silent tabs) must be skipped so
+    // ArrowRight never lands on an invisible element.
+    return Array.from(
+        rowItem.querySelectorAll('button, .bookmark-edit-btn, .bookmark-close-btn, .add-to-bookmark-btn, .close-btn, .add-to-group-btn')
+    ).filter(btn => !btn.hidden && !btn.classList.contains('hidden'));
 }
 
 function handleArrowRight(target, rowItem) {

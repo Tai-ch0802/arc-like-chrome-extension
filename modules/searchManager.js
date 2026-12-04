@@ -6,12 +6,33 @@ import { getOtherTabCache, getOtherTabElementsCache, getOtherGroupHeaderElements
 import { highlightText, escapeRegExp } from './utils/textUtils.js';
 import { debounce } from './utils/functionUtils.js';
 import { matchesAnyKeyword, extractDomain, parseSearchQuery, bookmarkMatchesTags, searchScope } from './utils/searchUtils.js';
+import { createSearchExemptionTracker } from './utils/searchHistory.js';
+import { selectPinWorkingSetTabs } from './window/pinnedWindowLogic.js';
 import * as tagManager from './bookmark/tagManager.js';
+
+// BASE-030: 新開啟的分頁於當前關鍵字搜尋期間豁免隱藏，直到清空搜尋或關鍵字變動。
+const exemptionTracker = createSearchExemptionTracker();
+
+export function notifyTabCreatedDuringSearch(tabId) {
+    const rawQuery = ui.searchBox ? ui.searchBox.value : '';
+    return exemptionTracker.onTabCreated(tabId, rawQuery);
+}
+
+export function notifyTabRemoved(tabId) {
+    exemptionTracker.onTabRemoved(tabId);
+}
+
+export function getSearchExemptTabIds() {
+    return exemptionTracker.getExemptTabIds();
+}
 
 // 主搜尋處理函式
 async function handleSearch() {
+    const rawQuery = ui.searchBox.value.trim();
+    exemptionTracker.syncQuery(rawQuery);
+
     // 解析查詢：分離一般關鍵字與 tag: 篩選
-    const { keywords, tags } = parseSearchQuery(ui.searchBox.value.trim());
+    const { keywords, tags } = parseSearchQuery(rawQuery);
     const { filterPanelSections } = searchScope({ keywords, tags });
 
     // 只用 keywords 編譯高亮正則（tag 不需要高亮）
@@ -25,6 +46,7 @@ async function handleSearch() {
     let readingListCount = 0;
     let newswireCount = 0;
     let archiveCount = 0;
+    let pinCandidateTabIds = [];
     if (filterPanelSections) {
         // 一般/關鍵字查詢:照舊過濾分頁、其他視窗、閱讀清單、快訊、封存
         tabCount = filterTabsAndGroups(keywords);
@@ -32,6 +54,15 @@ async function handleSearch() {
         readingListCount = filterReadingList(keywords, regexes);
         newswireCount = filterNewswire(keywords, regexes);
         archiveCount = filterArchive(keywords, regexes);
+        if (keywords.length > 0) {
+            const { tabIdsToExtract, canExtract } = selectPinWorkingSetTabs(
+                Array.from(getTabCache().values()),
+                lastVisibleCurrentTabIds
+            );
+            if (canExtract) {
+                pinCandidateTabIds = tabIdsToExtract;
+            }
+        }
     } else {
         // tag: 查詢:標籤只屬書籤,其餘區塊整批隱藏
         hideNonBookmarkSections();
@@ -48,16 +79,22 @@ async function handleSearch() {
 
     // 快取靜態區塊計數:動態區塊(archive/newswire)重繪後的輕量 refilter
     // 只重算那兩區,其餘沿用本輪結果(review PR #223)。
-    lastStaticCounts = { tabCount, otherWindowsTabCount, readingListCount, bookmarkCount };
+    lastStaticCounts = { tabCount, otherWindowsTabCount, readingListCount, bookmarkCount, pinCandidateTabIds };
 
     const event = new CustomEvent('searchResultUpdated', {
-        detail: { tabCount: tabCount + otherWindowsTabCount + readingListCount + newswireCount + archiveCount, bookmarkCount }
+        detail: {
+            tabCount: tabCount + otherWindowsTabCount + readingListCount + newswireCount + archiveCount,
+            bookmarkCount,
+            pinCandidateTabIds,
+        }
     });
     document.dispatchEvent(event);
 }
 
 // 靜態區塊(不會在搜尋中自行重繪者)的最近一輪計數,供輕量 refilter 沿用。
-let lastStaticCounts = { tabCount: 0, otherWindowsTabCount: 0, readingListCount: 0, bookmarkCount: 0 };
+let lastStaticCounts = { tabCount: 0, otherWindowsTabCount: 0, readingListCount: 0, bookmarkCount: 0, pinCandidateTabIds: [] };
+/** @type {Set<number>} 可見本視窗分頁 ID 快取，供 selectPinWorkingSetTabs 計算釘選工作集 */
+let lastVisibleCurrentTabIds = new Set();
 
 /**
  * 動態區塊輕量 refilter(BASE-025;review PR #223 效能建議):
@@ -80,9 +117,13 @@ function refilterDynamicSections() {
         hideDynamicSections();
     }
 
-    const { tabCount, otherWindowsTabCount, readingListCount, bookmarkCount } = lastStaticCounts;
+    const { tabCount, otherWindowsTabCount, readingListCount, bookmarkCount, pinCandidateTabIds } = lastStaticCounts;
     document.dispatchEvent(new CustomEvent('searchResultUpdated', {
-        detail: { tabCount: tabCount + otherWindowsTabCount + readingListCount + newswireCount + archiveCount, bookmarkCount }
+        detail: {
+            tabCount: tabCount + otherWindowsTabCount + readingListCount + newswireCount + archiveCount,
+            bookmarkCount,
+            pinCandidateTabIds,
+        }
     }));
 }
 
@@ -186,11 +227,12 @@ function filterArchive(keywords, regexes = []) {
  * @returns {{matches: boolean, groupId: number|undefined}} 匹配結果
  */
 function filterTabItem(item, tab, keywords) {
-    let title, url, groupId;
+    let title, url, groupId, tabId;
     if (tab) {
         title = tab.title;
         url = tab.url;
         groupId = tab.groupId;
+        tabId = tab.id;
     } else {
         // Fallback to DOM if not in cache
         const titleElement = item._refs ? item._refs.title : item.querySelector('.tab-title');
@@ -199,12 +241,16 @@ function filterTabItem(item, tab, keywords) {
         if (item.dataset.groupId) {
             groupId = parseInt(item.dataset.groupId);
         }
+        if (item.dataset.tabId) {
+            tabId = parseInt(item.dataset.tabId, 10);
+        }
     }
 
     const domain = extractDomain(url);
     const titleMatches = matchesAnyKeyword(title, keywords);
     const urlMatches = matchesAnyKeyword(domain, keywords);
-    const matches = titleMatches || urlMatches;
+    const isExempt = keywords.length > 0 && typeof tabId === 'number' && exemptionTracker.isExempt(tabId);
+    const matches = titleMatches || urlMatches || isExempt;
 
     item.classList.toggle('hidden', !matches);
 
@@ -240,11 +286,13 @@ function updateGroupVisibility(header, content, visibleTabsCount, keywords) {
         // 搜尋時展開群組（需使用 inline style 以覆蓋 tabRenderer 設定的 style.display）
         content.style.display = 'block';
         if (arrow) arrow.classList.remove('is-collapsed');
+        header.setAttribute('aria-expanded', 'true');
     } else if (keywords.length === 0) {
         // 無搜尋時恢復原狀態
         const isCollapsed = header.dataset.collapsed === 'true';
         content.style.display = isCollapsed ? 'none' : 'block';
         if (arrow) arrow.classList.toggle('is-collapsed', isCollapsed);
+        header.setAttribute('aria-expanded', (!isCollapsed).toString());
     }
 }
 
@@ -254,6 +302,7 @@ function filterTabsAndGroups(keywords) {
     const groupHeaderElements = getGroupHeaderElementsCache();
     const tabsCache = getTabCache();
     const groupVisibility = new Map();
+    const visibleIds = new Set();
 
     let visibleCount = 0;
 
@@ -263,11 +312,14 @@ function filterTabsAndGroups(keywords) {
 
         if (matches) {
             visibleCount++;
+            visibleIds.add(tabId);
             if (groupId > 0) {
                 groupVisibility.set(groupId, (groupVisibility.get(groupId) || 0) + 1);
             }
         }
     }
+
+    lastVisibleCurrentTabIds = visibleIds;
 
     for (const [groupId, header] of groupHeaderElements) {
         const content = header.nextElementSibling;
@@ -773,6 +825,7 @@ const debouncedSearch = debounce(() => {
 
 function initialize() {
     ui.searchBox.addEventListener('input', () => {
+        exemptionTracker.syncQuery(ui.searchBox.value);
         if (ui.searchBox.value.trim().length > 0) {
             ui.setSearchLoading(true);
         }

@@ -41,12 +41,15 @@ Have thousands of bookmarks? No problem!
 ### 🪟 Cross-Window Management
 - **Window Overview**: View tabs from all open Chrome windows directly in the sidebar, not just the current one.
 - **Global Search**: Search results include tabs from all windows, allowing for instant navigation across your entire session.
+- **Épingler la recherche en fenêtre et fusion en un clic** : Extrayez les onglets filtrés dans une fenêtre dédiée sans recharger les pages (onglets épinglés et vue scindée préservés), puis fusionnez-les d’un clic en un groupe nommé d’après votre requête (annulation 10 s).
 ### 🔍 Recherche de Niveau Professionnel
 Ne cherchez pas seulement — trouvez instantanément.
 - **Filtrage Multi-Mots-Clés** : Prend en charge les mots-clés séparés par des espaces (ex. "google docs travail") pour un ciblage précis.
 - **Recherche par Domaine** : Tapez un domaine (comme `github.com`) pour filtrer instantanément les onglets et les favoris de sources spécifiques.
 - **Surlignage Intelligent** : Le surlignage en temps réel des mots-clés correspondants garde votre focus visuel clair.
 - **Toutes les sections couvertes**: Filtrage, surlignage et correspondance de domaine couvrent désormais toutes les sections de la barre latérale — y compris la nouvelle Archive.
+- **Historique de recherche partagé** : Un champ vide affiche vos mots-clés récents en pastilles synchronisées en direct entre la barre latérale et Spotlight (`Cmd/Ctrl+Shift+K`), hors frappes partielles et navigation privée.
+- **Nouveaux onglets maintenus visibles** : Les onglets ouverts dans la fenêtre courante pendant un filtre actif restent visibles jusqu’à effacement ou modification de la recherche.
 
 ### 🗂️ Espace de Travail Unifié
 - **Onglets Verticaux** : Affichez les titres complets des pages, qui ne sont plus compressés en minuscules icônes.
@@ -55,6 +58,7 @@ Ne cherchez pas seulement — trouvez instantanément.
 - **Glisser-Déposer** : Gestion intuitive — déplacez les éléments sans effort entre les onglets, les groupes et les dossiers de favoris.
 - **Glisser pour Sauvegarder** : Faites glisser un onglet dans la zone des favoris pour le sauvegarder instantanément ; faites glisser un favori dans la zone des onglets pour l'ouvrir.
 - **Liste de lecture et RSS** : Votre centre personnel de curation d'articles. Synchronisez-vous avec la liste de lecture native de Chrome, abonnez-vous à des flux RSS et gérez tout au même endroit grâce à la déduplication et au tri intelligents.
+- **Indicateur audio et sourdine en un clic** : Bouton haut-parleur/muet permanent sur les onglets sonores ou muets (et badge sur les groupes/fenêtres repliés) pour couper le son sans quitter l’onglet actif.
 
 ### 🚦 Pilote automatique des onglets (nouveau)
 - **Règles de regroupement automatique**: Un clic droit suffit — chaque nouvel onglet de ce site rejoint son groupe dès son chargement. Gestion complète des règles dans les paramètres, synchronisées entre appareils.

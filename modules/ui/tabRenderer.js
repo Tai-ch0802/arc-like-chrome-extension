@@ -4,6 +4,7 @@ import { ADD_TO_GROUP_ICON_SVG, BOOKMARK_ICON_SVG, renderIcon } from '../icons.j
 import { tabListContainer } from './elements.js';
 import { GROUP_COLORS, hexToRgba } from './groupColors.js';
 import { reconcileDOM } from '../utils/domUtils.js';
+import { getTabAudioState, hasPlayingAudio } from '../utils/tabAudioUtils.js';
 import { initTabListeners, resetTabListeners as resetListeners } from './tab/tabListeners.js';
 import { buildSplitTabsMap, createSplitOrTabRenderer } from './tab/splitViewRenderer.js';
 
@@ -63,6 +64,56 @@ export function getGroupHeaderElementsCache() {
     return groupHeaderElementsCache;
 }
 
+export function applyAudioButtonState(audioBtn, tab) {
+    if (!audioBtn) return;
+    const state = getTabAudioState(tab);
+    if (audioBtn.dataset.audioState === state) return;
+    audioBtn.dataset.audioState = state;
+
+    if (state === 'silent') {
+        audioBtn.classList.add('hidden');
+        audioBtn.classList.remove('is-playing', 'is-muted');
+        return;
+    }
+
+    audioBtn.classList.remove('hidden');
+    if (state === 'playing') {
+        audioBtn.classList.add('is-playing');
+        audioBtn.classList.remove('is-muted');
+        audioBtn.innerHTML = renderIcon('volume_up', { size: 15 });
+        const label = api.getMessage('muteTab') || 'Mute tab';
+        audioBtn.title = label;
+        audioBtn.setAttribute('aria-label', label);
+    } else {
+        audioBtn.classList.add('is-muted');
+        audioBtn.classList.remove('is-playing');
+        audioBtn.innerHTML = renderIcon('volume_off', { size: 15 });
+        const label = api.getMessage('unmuteTab') || 'Unmute tab';
+        audioBtn.title = label;
+        audioBtn.setAttribute('aria-label', label);
+    }
+}
+
+export function createAudioButton(tab) {
+    const audioBtn = document.createElement('button');
+    audioBtn.type = 'button';
+    audioBtn.className = 'tab-audio-btn hidden';
+    audioBtn.tabIndex = -1;
+    audioBtn.dataset.action = 'toggle-mute';
+    applyAudioButtonState(audioBtn, tab);
+    return audioBtn;
+}
+
+export function createGroupAudioIndicator() {
+    const badge = document.createElement('span');
+    badge.className = 'group-audio-indicator hidden';
+    badge.innerHTML = renderIcon('volume_up', { size: 14 });
+    const label = api.getMessage('audioPlayingIndicator') || 'Playing audio';
+    badge.title = label;
+    badge.setAttribute('aria-label', label);
+    return badge;
+}
+
 function updateTabElement(tabItem, tab, displayGroupId = tab.groupId) {
     const isActive = tab.active;
     const hasActiveClass = tabItem.classList.contains('active');
@@ -118,9 +169,14 @@ function updateTabElement(tabItem, tab, displayGroupId = tab.groupId) {
             favicon.src = newSrc;
         }
     }
+
+    const audioBtn = tabItem._refs ? tabItem._refs.audioBtn : tabItem.querySelector('.tab-audio-btn');
+    if (audioBtn) {
+        applyAudioButtonState(audioBtn, tab);
+    }
 }
 
-function updateGroupHeaderElement(header, group) {
+function updateGroupHeaderElement(header, group, hasPlayingChild = false) {
     const isCollapsed = group.collapsed;
     const wasCollapsed = header.dataset.collapsed === 'true';
 
@@ -129,6 +185,12 @@ function updateGroupHeaderElement(header, group) {
         header.dataset.collapsed = isCollapsed ? 'true' : 'false';
         const arrow = header.querySelector('.tab-group-arrow');
         if (arrow) arrow.classList.toggle('is-collapsed', isCollapsed);
+    }
+
+    header.dataset.hasPlayingChild = hasPlayingChild ? 'true' : 'false';
+    const audioBadge = header.querySelector('.group-audio-indicator');
+    if (audioBadge) {
+        audioBadge.classList.toggle('hidden', !(isCollapsed && hasPlayingChild));
     }
 
     if (header.title !== group.title) header.title = group.title;
@@ -216,6 +278,8 @@ export function createTabElement(tab, { onAddToGroupClick, displayGroupId = tab.
     addToBookmarkBtn.title = addToBookmarkLabel;
     addToBookmarkBtn.setAttribute('aria-label', addToBookmarkLabel);
 
+    const audioBtn = createAudioButton(tab);
+
     const actionsContainer = document.createElement('div');
     actionsContainer.className = 'tab-actions';
     // ISSUE-257: no "add to group" affordance where the browser cannot group tabs.
@@ -225,13 +289,15 @@ export function createTabElement(tab, { onAddToGroupClick, displayGroupId = tab.
 
     tabItem.appendChild(favicon);
     tabItem.appendChild(titleWrapper);
+    tabItem.appendChild(audioBtn);
     tabItem.appendChild(actionsContainer);
 
     // Cache DOM references to avoid repeated querySelector calls
     tabItem._refs = {
         favicon,
         title,
-        titleWrapper
+        titleWrapper,
+        audioBtn
     };
 
     return tabItem;
@@ -312,9 +378,13 @@ export function renderTabsAndGroups(tabs, groups, { onAddToGroupClick }) {
                 continue;
             }
 
+            // Optimization: Use pre-grouped tabs
+            const tabsInThisGroup = tabsByGroup.get(group.id) || [];
+            const groupHasPlaying = hasPlayingAudio(tabsInThisGroup);
+
             let groupHeader = groupHeaderElementsCache.get(group.id);
             if (groupHeader) {
-                updateGroupHeaderElement(groupHeader, group);
+                updateGroupHeaderElement(groupHeader, group, groupHasPlaying);
             } else {
                 groupHeader = document.createElement('div');
                 groupHeader.className = 'tab-group-header';
@@ -336,11 +406,14 @@ export function renderTabsAndGroups(tabs, groups, { onAddToGroupClick }) {
                 const title = document.createElement('span');
                 title.className = 'tab-group-title';
 
+                const audioBadge = createGroupAudioIndicator();
+
                 groupHeader.appendChild(arrow);
                 groupHeader.appendChild(colorDot);
                 groupHeader.appendChild(title);
+                groupHeader.appendChild(audioBadge);
 
-                updateGroupHeaderElement(groupHeader, group);
+                updateGroupHeaderElement(groupHeader, group, groupHasPlaying);
             }
 
             groupHeader.dataset.groupId = group.id; // Ensure ID is set
@@ -355,9 +428,6 @@ export function renderTabsAndGroups(tabs, groups, { onAddToGroupClick }) {
             }
             groupContent.style.display = group.collapsed ? 'none' : 'block';
             newGroupContentElementsCache.set(group.id, groupContent);
-
-            // Optimization: Use pre-grouped tabs
-            const tabsInThisGroup = tabsByGroup.get(group.id) || [];
 
             const groupChildren = [];
             for (const groupTab of tabsInThisGroup) {

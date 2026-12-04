@@ -58,12 +58,15 @@ Punya ribuan bookmark? Tidak masalah!
 ### 🪟 Manajemen Antar Jendela
 - **Ikhtisar Jendela**: Lihat tab dari semua jendela Chrome yang terbuka langsung di sidebar, bukan hanya jendela saat ini.
 - **Pencarian Global**: Hasil pencarian mencakup tab dari semua jendela, memungkinkan navigasi instan di seluruh sesi Anda.
+- **Sematkan Hasil Pencarian & Gabung Satu Klik**: Pindahkan tab hasil filter ke jendela khusus tanpa memuat ulang halaman (menjaga tab sematan & pasangan tampilan terpisah), lalu gabungkan kembali satu klik menjadi grup bernama sesuai kata kunci (urungkan 10 detik).
 
 ### 🔍 Pencarian Tingkat Profesional
 Jangan hanya mencari—temukan secara instan.
 - **Pemfilteran Multi-Kata Kunci**: Mendukung kata kunci yang dipisahkan spasi (misalnya, "google docs kerja") untuk penargetan yang tepat.
 - **Pencarian Domain**: Ketik domain (seperti `github.com`) untuk memfilter tab dan bookmark dari sumber tertentu secara instan.
 - **Penyorotan Cerdas**: Penyorotan kata kunci yang cocok secara real-time menjaga fokus visual Anda tetap jelas.
+- **Riwayat Pencarian Bersama**: Kotak pencarian kosong menampilkan chip kata kunci terbaru yang tersinkron langsung antara bilah sisi dan Spotlight (`Cmd/Ctrl+Shift+K`), mengabaikan ketikan setengah jadi dan mode samaran.
+- **Tab Baru Tetap Terlihat Saat Filter**: Tab baru yang dibuka di jendela saat ini selama filter aktif tetap terlihat hingga pencarian dihapus atau diubah.
 
 ### 🗂️ Ruang Kerja Terpadu
 - **Tab Vertikal**: Lihat judul halaman lengkap tanpa kompresi.
@@ -71,6 +74,7 @@ Jangan hanya mencari—temukan secara instan.
 - **Penamaan Jendela Kustom**: Berikan nama khusus pada jendela Anda (misalnya, "Kerja", "Pribadi") untuk konteks yang lebih jelas.
 - **Seret & Lepas**: Manajemen intuitif—pindahkan item dengan mudah antara tab, grup, dan folder bookmark.
 - **Seret untuk Menyimpan**: Seret tab ke area bookmark untuk menyimpannya secara instan; seret bookmark ke area tab untuk membukanya.
+- **Indikator Audio & Bisu Satu Klik**: Tombol speaker/bisu permanen pada tab bersuara atau dibisukan (serta lencana pada grup dan jendela yang diciutkan) untuk mematikan suara tanpa meninggalkan tab aktif.
 
 ### 🎨 Desain Premium
 - **Mode Fokus**: Tema gelap yang apik dengan kontras yang disesuaikan secara cermat untuk mengurangi ketegangan mata.

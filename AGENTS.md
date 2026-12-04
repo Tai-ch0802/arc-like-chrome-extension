@@ -143,9 +143,10 @@ graph LR
 | 位置 | 內容 |
 |------|------|
 | `sidepanel.js` / `background.js` / `options.js` / `spotlight.js` / `offscreen.js` | 五個執行 context 的進入點（sidepanel / MV3 service worker / 設定頁 / Spotlight 彈窗 / offscreen） |
-| `modules/`（根層） | 單檔管理器：apiManager（chrome.* 封裝）、stateManager、modalManager、dragDropManager、searchManager、keyboardManager、aiManager、rssManager、readingListManager、icons（M3 圖示系統）、uiManager（UI Facade） |
-| `modules/ui/` | 渲染與 UI 元件：tabRenderer、bookmarkRenderer、settingManager、settingsBridge（跨 context 設定傳播）、customThemeManager、backgroundImageManager、aiGrouperUI、aiCleanupUI、hoverSummarize*、bookmarkContextMenu、contextMenuManager、driveSyncBadge、otherWindowRenderer、elements（DOM 集中管理）… |
+| `modules/`（根層） | 單檔管理器：apiManager（chrome.* 封裝）、stateManager、modalManager、dragDropManager、searchManager、searchHistoryStore、keyboardManager、aiManager、rssManager、readingListManager、icons（M3 圖示系統）、uiManager（UI Facade） |
+| `modules/ui/` | 渲染與 UI 元件：tabRenderer、bookmarkRenderer、settingManager、settingsBridge（跨 context 設定傳播）、customThemeManager、backgroundImageManager、aiGrouperUI、aiCleanupUI、hoverSummarize*、bookmarkContextMenu、contextMenuManager、driveSyncBadge、otherWindowRenderer、searchHistoryUI、pinnedWindowBar、elements（DOM 集中管理）… |
 | `modules/ui/tab/` | tabListeners（事件）、splitViewRenderer |
+| `modules/window/` | 釘選搜尋視窗與跨視窗整併：pinnedWindowLogic（純函式）、pinnedWindowStore（session DI）、pinnedWindowService（SW 原子協調） |
 | `modules/commandPalette/` | Spotlight 資料/動作層：dataProvider、actions、nlSearch（AI 自然語言搜尋）、panelBridge（Spotlight→sidepanel 橋接）、searchContext |
 | `modules/spotlight/` | spotlightController（Cmd+Shift+K 彈窗生命週期） |
 | `modules/workspace/` | workspaceManager（CRUD + per-id storage schema v2）、workspaceLifecycle（SW 常駐快照/重綁）、workspaceUI |

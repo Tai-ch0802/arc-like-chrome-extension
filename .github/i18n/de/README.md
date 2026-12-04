@@ -58,12 +58,15 @@ Tausende von Lesezeichen? Kein Problem!
 ### 🪟 Fensterübergreifendes Management
 - **Fenster-Übersicht**: Zeigen Sie Tabs aus allen geöffneten Chrome-Fenstern direkt in der Seitenleiste an, nicht nur aus dem aktuellen.
 - **Globale Suche**: Suchergebnisse enthalten Tabs aus allen Fenstern, was eine sofortige Navigation durch Ihre gesamte Sitzung ermöglicht.
+- **Suchergebnisse als Fenster anheften & Ein-Klick-Zusammenführung**: Gefilterte Tabs ohne Neuladen in ein eigenes Fenster auslagern (angeheftete Tabs und Split-View-Paare bleiben erhalten) und später per Klick als nach dem Suchbegriff benannte Tab-Gruppe wieder zusammenführen (inkl. 10s-Rückgängig).
 
 ### 🔍 Suche auf Profi-Niveau
 Nicht nur suchen – sofort finden.
 - **Multi-Keyword-Filterung**: Unterstützt durch Leerzeichen getrennte Keywords (z. B. „google docs arbeit“) für präzises Targeting.
 - **Domain-Suche**: Geben Sie eine Domain ein (wie `github.com`), um Tabs und Lesezeichen von bestimmten Quellen sofort zu filtern.
 - **Smart Highlighting**: Echtzeit-Highlighting von passenden Keywords hält Ihren visuellen Fokus klar.
+- **Gemeinsamer Suchverlauf**: Im leeren Suchfeld erscheinen letzte Suchbegriffe als Chips, live synchronisiert zwischen Seitenleiste und `Cmd/Ctrl+Shift+K` Spotlight (keine unvollständigen Eingaben oder Inkognito-Suchen).
+- **Folgetabs bleiben sichtbar**: Während eines aktiven Filters im aktuellen Fenster neu geöffnete Tabs bleiben sichtbar, bis die Suche geleert oder bearbeitet wird.
 
 ### 🗂️ Einheitlicher Workspace
 - **Vertikale Tabs**: Vollständige Seitentitel anzeigen, ohne Komprimierung.
@@ -71,6 +74,7 @@ Nicht nur suchen – sofort finden.
 - **Benutzerdefinierte Fensternamen**: Weisen Sie Ihren Fenstern benutzerdefinierte Namen zu (z. B. „Arbeit“, „Privat“) für mehr Klarheit.
 - **Drag & Drop**: Intuitive Verwaltung – verschieben Sie Elemente mühelos zwischen Tabs, Gruppen und Lesezeichenordnern.
 - **Ziehen zum Speichern**: Ziehen Sie einen Tab in den Lesezeichenbereich, um ihn sofort zu speichern; ziehen Sie ein Lesezeichen in den Tab-Bereich, um es zu öffnen.
+- **Tab-Audio & Ein-Klick-Stummschaltung**: Dauerhaft sichtbare Lautsprecher-/Stummschaltfläche bei aktiven Audio-/Video-Tabs (plus Symbol auf eingeklappten Gruppen und Fenstern) zum Stummschalten ohne Tab-Wechsel.
 
 ### 🎨 Premium-Design
 - **Fokus-Modus**: Ein schnittiges dunkles Design mit sorgfältig abgestimmtem Kontrast zur Schonung der Augen.
