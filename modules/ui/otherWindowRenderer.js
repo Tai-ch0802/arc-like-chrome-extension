@@ -10,6 +10,11 @@ import { otherWindowsList } from './elements.js';
 import { GROUP_COLORS, hexToRgba } from './groupColors.js';
 import { getGroupMetaCache, buildSyntheticGroupView } from '../groupMetaCache.js';
 import { getBrowserInfo } from '../utils/browserCapabilities.js';
+import { createAudioButton, createGroupAudioIndicator } from './tabRenderer.js';
+import { hasPlayingAudio } from '../utils/tabAudioUtils.js';
+import { getPinnedWindow } from '../window/pinnedWindowStore.js';
+import { mergeOtherWindowIntoCurrent } from './pinnedWindowBar.js';
+import { bindContextMenu } from './contextMenuManager.js';
 
 /** @type {Map<number, chrome.tabs.Tab>} Cache of tab objects for other windows */
 let otherTabsCache = new Map();
@@ -87,6 +92,7 @@ function createOtherWindowTabElement(tab, displayGroupId = tab.groupId, syntheti
     tabItem.tabIndex = 0;
     tabItem.dataset.tabId = tab.id;
     tabItem.dataset.url = tab.url;
+    tabItem.dataset.windowId = tab.windowId;
     if (displayGroupId > 0) {
         tabItem.dataset.groupId = displayGroupId;
     }
@@ -123,14 +129,23 @@ function createOtherWindowTabElement(tab, displayGroupId = tab.groupId, syntheti
     titleWrapper.className = 'tab-content-wrapper';
     titleWrapper.appendChild(title);
 
+    const audioBtn = createAudioButton(tab);
+    audioBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const currentlyMuted = Boolean(tab.mutedInfo && tab.mutedInfo.muted);
+        api.updateTab(tab.id, { muted: !currentlyMuted });
+    });
+
     tabItem.appendChild(favicon);
     tabItem.appendChild(titleWrapper);
+    tabItem.appendChild(audioBtn);
 
     // Cache DOM references
     tabItem._refs = {
         favicon,
         title,
-        titleWrapper
+        titleWrapper,
+        audioBtn
     };
 
     // Click to focus the tab and its window
@@ -149,6 +164,8 @@ function createOtherWindowTabElement(tab, displayGroupId = tab.groupId, syntheti
         }
     });
 
+    bindContextMenu(tabItem, tab);
+
     return tabItem;
 }
 
@@ -157,13 +174,15 @@ function createOtherWindowTabElement(tab, displayGroupId = tab.groupId, syntheti
  * @param {Array} otherWindows - Array of window objects with tabs
  * @param {number} currentWindowId - ID of the current window
  * @param {Array} allGroups - Array of all tab groups across all windows
- * @param {{ groupMeta?: object, synthesizeHiddenGroups?: boolean }} [options]
+ * @param {{ currentWindowIncognito?: boolean, groupMeta?: object, synthesizeHiddenGroups?: boolean }} [options]
+ *   currentWindowIncognito (PR #266): gates the merge-into-current-window button.
  *   groupMeta (ISSUE-263): title/color cache + local collapse state for groups the
  *   browser hides; defaults to the storage-backed instance. synthesizeHiddenGroups:
  *   same rule as tabRenderer — off on Google Chrome, whose only "missing group" is
  *   the one-frame creation race, kept flat as in #262.
  */
 export function renderOtherWindowsSection(otherWindows, currentWindowId, allGroups = [], {
+    currentWindowIncognito,
     groupMeta = getGroupMetaCache(),
     synthesizeHiddenGroups = !getBrowserInfo().isGoogleChrome,
 } = {}) {
@@ -172,6 +191,33 @@ export function renderOtherWindowsSection(otherWindows, currentWindowId, allGrou
     // Filter out: current window, non-normal windows (popup/devtools/app — e.g. the
     // Spotlight popup should not appear here), and windows with no tabs.
     const windowsToShow = otherWindows.filter(w => w.id !== currentWindowId && w.type === 'normal' && w.tabs && w.tabs.length > 0);
+
+    // Preserve keyboard focus inside #other-windows-list across full rebuilds
+    // so background tab/window events (`debouncedUpdateTabList`) never reset
+    // `document.activeElement` to `<body>` mid-navigation.
+    let restoreFocusSelector = null;
+    const activeEl = document.activeElement;
+    if (activeEl && otherWindowsList.contains(activeEl)) {
+        const folder = activeEl.closest('.window-folder[data-window-id]');
+        const tabRow = activeEl.closest('.tab-item[data-tab-id]');
+        if (folder) {
+            const wid = folder.dataset.windowId;
+            if (activeEl.classList.contains('window-merge-btn')) {
+                restoreFocusSelector = `.window-folder[data-window-id="${wid}"] .window-merge-btn`;
+            } else if (activeEl.classList.contains('window-edit-btn')) {
+                restoreFocusSelector = `.window-folder[data-window-id="${wid}"] .window-edit-btn`;
+            } else {
+                restoreFocusSelector = `.window-folder[data-window-id="${wid}"]`;
+            }
+        } else if (tabRow) {
+            const tid = tabRow.dataset.tabId;
+            if (activeEl.classList.contains('tab-audio-btn')) {
+                restoreFocusSelector = `.tab-item[data-tab-id="${tid}"] .tab-audio-btn`;
+            } else {
+                restoreFocusSelector = `.tab-item[data-tab-id="${tid}"]`;
+            }
+        }
+    }
 
     otherWindowsList.innerHTML = '';
 
@@ -216,19 +262,46 @@ export function renderOtherWindowsSection(otherWindows, currentWindowId, allGrou
         icon.className = 'window-icon is-chevron is-collapsed';
         icon.innerHTML = renderIcon('expand_more', { size: 16 });
 
-        // Title precedence: explicit per-window custom name > the bound
-        // workspace's name (Arc-style: a window IS a workspace) > "Window N".
+        // Title precedence: explicit per-window custom name > pinned search
+        // window query (BASE-031) > bound workspace's name > "Window N".
         const customName = state.getWindowName(window.id);
+        const pinnedEntry = getPinnedWindow(window.id);
         const boundWsId = wsManager.getActiveWorkspaceId(window.id);
         const boundWs = boundWsId ? wsManager.getWorkspace(boundWsId) : null;
-        const defaultName = boundWs ? boundWs.name : `Window ${index + 1}`;
+        const defaultName = pinnedEntry
+            ? pinnedEntry.query
+            : (boundWs ? boundWs.name : `Window ${index + 1}`);
         const titleText = customName || `${defaultName} (${window.tabs.length})`;
         folderItem.title = customName || defaultName;
+        if (pinnedEntry) {
+            folderItem.classList.add('is-pinned-window');
+        }
 
         const title = document.createElement('span');
         title.className = 'window-title';
         title.textContent = titleText;
         title.style.flex = '1';
+
+        // Chrome forbids moving tabs across incognito boundaries (spanning mode);
+        // only expose the merge action when both windows share the same incognito profile (PR #266 review #3).
+        const canMergeIntoCurrent = currentWindowIncognito === undefined
+            || Boolean(window.incognito) === Boolean(currentWindowIncognito);
+
+        let mergeBtn = null;
+        if (canMergeIntoCurrent) {
+            mergeBtn = document.createElement('button');
+            mergeBtn.type = 'button';
+            mergeBtn.className = 'window-merge-btn';
+            mergeBtn.innerHTML = renderIcon('call_merge', { size: 15 });
+            mergeBtn.tabIndex = -1;
+            const mergeWindowLabel = api.getMessage('mergeWindowIntoCurrent') || 'Merge into current window';
+            mergeBtn.title = mergeWindowLabel;
+            mergeBtn.setAttribute('aria-label', mergeWindowLabel);
+            mergeBtn.onclick = (e) => {
+                e.stopPropagation();
+                mergeOtherWindowIntoCurrent(window.id, currentWindowId);
+            };
+        }
 
         const editBtn = document.createElement('button');
         editBtn.className = 'window-edit-btn';
@@ -261,8 +334,23 @@ export function renderOtherWindowsSection(otherWindows, currentWindowId, allGrou
         folderItem.style.display = 'flex';
         folderItem.style.alignItems = 'center';
 
+        const windowHasPlaying = hasPlayingAudio(window.tabs);
+        const windowAudioBadge = createGroupAudioIndicator();
+        windowAudioBadge.classList.toggle('hidden', !windowHasPlaying);
+
         folderItem.appendChild(icon);
+        if (pinnedEntry) {
+            const pinBadge = document.createElement('span');
+            pinBadge.className = 'window-pin-badge';
+            pinBadge.innerHTML = renderIcon('push_pin', { size: 13 });
+            pinBadge.setAttribute('aria-hidden', 'true');
+            folderItem.appendChild(pinBadge);
+        }
         folderItem.appendChild(title);
+        folderItem.appendChild(windowAudioBadge);
+        if (mergeBtn) {
+            folderItem.appendChild(mergeBtn);
+        }
         folderItem.appendChild(editBtn);
 
         otherWindowFolderElementsCache.set(window.id, folderItem);
@@ -346,10 +434,15 @@ export function renderOtherWindowsSection(otherWindows, currentWindowId, allGrou
                     groupHeader.style.backgroundColor = hexToRgba(groupColorHex, 0.2);
                 });
 
+                const groupHasPlaying = hasPlayingAudio(tabsInThisGroup);
+                const groupAudioBadge = createGroupAudioIndicator();
+                groupAudioBadge.classList.toggle('hidden', !(view.collapsed && groupHasPlaying));
+
                 groupHeader.appendChild(arrow);
                 groupHeader.appendChild(colorDot);
                 if (synthetic) groupHeader.insertAdjacentHTML('beforeend', PIN_ICON_SVG); // static, trusted markup
                 groupHeader.appendChild(groupTitle);
+                groupHeader.appendChild(groupAudioBadge);
                 folderContent.appendChild(groupHeader);
                 otherGroupHeaderElementsCache.set(view.id, groupHeader);
 
@@ -372,8 +465,10 @@ export function renderOtherWindowsSection(otherWindows, currentWindowId, allGrou
                 groupHeader.addEventListener('click', (e) => {
                     e.stopPropagation();
                     const isCollapsed = groupContent.style.display === 'none';
+                    const nextCollapsed = !isCollapsed;
                     groupContent.style.display = isCollapsed ? 'block' : 'none';
-                    arrow.classList.toggle('is-collapsed', !isCollapsed);
+                    arrow.classList.toggle('is-collapsed', nextCollapsed);
+                    groupAudioBadge.classList.toggle('hidden', !(nextCollapsed && groupHasPlaying));
                     groupHeader.setAttribute('aria-expanded', isCollapsed.toString());
                     groupHeader.dataset.collapsed = isCollapsed ? 'false' : 'true';
                     // Other-window headers only toggle the DOM; a synthetic group also
@@ -402,6 +497,7 @@ export function renderOtherWindowsSection(otherWindows, currentWindowId, allGrou
             const isExpanded = folderContent.style.display !== 'none';
             folderContent.style.display = isExpanded ? 'none' : 'block';
             icon.classList.toggle('is-collapsed', isExpanded);
+            windowAudioBadge.classList.toggle('hidden', !(isExpanded && windowHasPlaying));
             folderItem.setAttribute('aria-expanded', !isExpanded);
         };
 
@@ -419,4 +515,10 @@ export function renderOtherWindowsSection(otherWindows, currentWindowId, allGrou
         fragment.appendChild(folderContent);
     });
     otherWindowsList.appendChild(fragment);
+    if (restoreFocusSelector) {
+        const nextFocusTarget = otherWindowsList.querySelector(restoreFocusSelector);
+        if (nextFocusTarget) {
+            nextFocusTarget.focus({ preventScroll: true });
+        }
+    }
 }

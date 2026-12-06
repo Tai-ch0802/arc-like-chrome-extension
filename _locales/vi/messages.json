@@ -1870,5 +1870,131 @@
   "syncScopeDesc": {
     "message": "Các Workspaces bạn chọn tham gia, đăng ký RSS, nguồn tin tức, quy tắc định tuyến, tùy chọn (giao diện, ngôn ngữ, công tắc các mục) và danh sách đọc của bạn.",
     "description": "One-sentence list of what syncs through Google Drive."
+  },
+  "muteTab": {
+    "message": "Tắt tiếng thẻ",
+    "description": "Button tooltip and aria-label to mute an audible tab."
+  },
+  "unmuteTab": {
+    "message": "Bật tiếng thẻ",
+    "description": "Button tooltip and aria-label to unmute a muted tab."
+  },
+  "audioPlayingIndicator": {
+    "message": "Đang phát âm thanh",
+    "description": "Badge tooltip and aria-label when a collapsed tab group or window contains a tab playing audio."
+  },
+  "searchHistoryHeader": {
+    "message": "Tìm kiếm gần đây",
+    "description": "Header label for the recent search keywords bar."
+  },
+  "searchHistoryClearAll": {
+    "message": "Xóa",
+    "description": "Button label to clear all saved search history keywords."
+  },
+  "searchHistoryRemoveItem": {
+    "message": "Xóa \"$QUERY$\"",
+    "description": "Aria-label and tooltip to remove a single saved search keyword.",
+    "placeholders": {
+      "query": {
+        "content": "$1",
+        "example": "github"
+      }
+    }
+  },
+  "pinSearchToWindowBtn": {
+    "message": "Ghim thành cửa sổ ($COUNT$)",
+    "description": "BASE-031 UI string (pinSearchToWindowBtn).",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "4"
+      }
+    }
+  },
+  "pinnedWindowMergeBtn": {
+    "message": "Gộp lại",
+    "description": "BASE-031 UI string (pinnedWindowMergeBtn)."
+  },
+  "pinnedWindowMoreOptions": {
+    "message": "Tùy chọn gộp khác",
+    "description": "BASE-031 UI string (pinnedWindowMoreOptions)."
+  },
+  "pinnedWindowUnpinBtn": {
+    "message": "Giữ làm cửa sổ thường",
+    "description": "BASE-031 UI string (pinnedWindowUnpinBtn)."
+  },
+  "pinnedWindowMergeUngrouped": {
+    "message": "Gộp lại không tạo nhóm",
+    "description": "BASE-031 UI string (pinnedWindowMergeUngrouped)."
+  },
+  "pinnedWindowMergePickWindow": {
+    "message": "Gộp vào cửa sổ khác…",
+    "description": "BASE-031 UI string (pinnedWindowMergePickWindow)."
+  },
+  "windowPickerMergeTitle": {
+    "message": "Gộp vào cửa sổ…",
+    "description": "BASE-031 UI string (windowPickerMergeTitle)."
+  },
+  "windowFallbackPrefix": {
+    "message": "Cửa sổ",
+    "description": "BASE-031 UI string (windowFallbackPrefix)."
+  },
+  "pinnedWindowNoOtherWindowToast": {
+    "message": "Không có cửa sổ nào khác đang mở — đã giữ làm cửa sổ thường.",
+    "description": "BASE-031 UI string (pinnedWindowNoOtherWindowToast)."
+  },
+  "pinnedWindowExtractedToast": {
+    "message": "Đã ghim $COUNT$ thẻ cho \"$QUERY$\" sang cửa sổ mới",
+    "description": "BASE-031 UI string (pinnedWindowExtractedToast).",
+    "placeholders": {
+      "query": {
+        "content": "$1",
+        "example": "react"
+      },
+      "count": {
+        "content": "$2",
+        "example": "4"
+      }
+    }
+  },
+  "pinnedWindowMergedToast": {
+    "message": "Đã gộp $COUNT$ thẻ từ \"$QUERY$\" vào cửa sổ này",
+    "description": "BASE-031 UI string (pinnedWindowMergedToast).",
+    "placeholders": {
+      "query": {
+        "content": "$1",
+        "example": "react"
+      },
+      "count": {
+        "content": "$2",
+        "example": "4"
+      }
+    }
+  },
+  "windowMergedGenericToast": {
+    "message": "Đã gộp $COUNT$ thẻ vào cửa sổ này",
+    "description": "BASE-031 UI string (windowMergedGenericToast).",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "4"
+      }
+    }
+  },
+  "mergeWindowIntoCurrent": {
+    "message": "Gộp vào cửa sổ hiện tại",
+    "description": "BASE-031 UI string (mergeWindowIntoCurrent)."
+  },
+  "ctxMoveTabToCurrentWindow": {
+    "message": "Chuyển sang cửa sổ hiện tại",
+    "description": "BASE-031 UI string (ctxMoveTabToCurrentWindow)."
+  },
+  "ctxMoveTabToOtherWindow": {
+    "message": "Chuyển sang cửa sổ khác…",
+    "description": "BASE-031 UI string (ctxMoveTabToOtherWindow)."
+  },
+  "ctxMoveTabToWindowTitle": {
+    "message": "Chuyển thẻ sang cửa sổ…",
+    "description": "BASE-031 UI string (ctxMoveTabToWindowTitle)."
   }
 }

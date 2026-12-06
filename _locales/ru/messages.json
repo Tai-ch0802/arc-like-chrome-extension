@@ -1870,5 +1870,131 @@
   "syncScopeDesc": {
     "message": "Рабочие пространства (Workspaces), которые вы включили, подписки RSS, источники новостей, правила маршрутизации, настройки (тема, язык, переключатели разделов) и ваш список для чтения.",
     "description": "One-sentence list of what syncs through Google Drive."
+  },
+  "muteTab": {
+    "message": "Отключить звук вкладки",
+    "description": "Button tooltip and aria-label to mute an audible tab."
+  },
+  "unmuteTab": {
+    "message": "Включить звук вкладки",
+    "description": "Button tooltip and aria-label to unmute a muted tab."
+  },
+  "audioPlayingIndicator": {
+    "message": "Воспроизводится звук",
+    "description": "Badge tooltip and aria-label when a collapsed tab group or window contains a tab playing audio."
+  },
+  "searchHistoryHeader": {
+    "message": "Недавние запросы",
+    "description": "Header label for the recent search keywords bar."
+  },
+  "searchHistoryClearAll": {
+    "message": "Очистить",
+    "description": "Button label to clear all saved search history keywords."
+  },
+  "searchHistoryRemoveItem": {
+    "message": "Удалить «$QUERY$»",
+    "description": "Aria-label and tooltip to remove a single saved search keyword.",
+    "placeholders": {
+      "query": {
+        "content": "$1",
+        "example": "github"
+      }
+    }
+  },
+  "pinSearchToWindowBtn": {
+    "message": "В отдельное окно ($COUNT$)",
+    "description": "BASE-031 UI string (pinSearchToWindowBtn).",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "4"
+      }
+    }
+  },
+  "pinnedWindowMergeBtn": {
+    "message": "Объединить",
+    "description": "BASE-031 UI string (pinnedWindowMergeBtn)."
+  },
+  "pinnedWindowMoreOptions": {
+    "message": "Другие параметры объединения",
+    "description": "BASE-031 UI string (pinnedWindowMoreOptions)."
+  },
+  "pinnedWindowUnpinBtn": {
+    "message": "Оставить обычным окном",
+    "description": "BASE-031 UI string (pinnedWindowUnpinBtn)."
+  },
+  "pinnedWindowMergeUngrouped": {
+    "message": "Объединить без группы",
+    "description": "BASE-031 UI string (pinnedWindowMergeUngrouped)."
+  },
+  "pinnedWindowMergePickWindow": {
+    "message": "Объединить с другим окном…",
+    "description": "BASE-031 UI string (pinnedWindowMergePickWindow)."
+  },
+  "windowPickerMergeTitle": {
+    "message": "Выберите окно для объединения…",
+    "description": "BASE-031 UI string (windowPickerMergeTitle)."
+  },
+  "windowFallbackPrefix": {
+    "message": "Окно",
+    "description": "BASE-031 UI string (windowFallbackPrefix)."
+  },
+  "pinnedWindowNoOtherWindowToast": {
+    "message": "Других открытых окон нет — оставлено обычным окном.",
+    "description": "BASE-031 UI string (pinnedWindowNoOtherWindowToast)."
+  },
+  "pinnedWindowExtractedToast": {
+    "message": "Вкладок по запросу «$QUERY$» вынесено в новое окно: $COUNT$",
+    "description": "BASE-031 UI string (pinnedWindowExtractedToast).",
+    "placeholders": {
+      "query": {
+        "content": "$1",
+        "example": "react"
+      },
+      "count": {
+        "content": "$2",
+        "example": "4"
+      }
+    }
+  },
+  "pinnedWindowMergedToast": {
+    "message": "Вкладок из «$QUERY$» объединено в это окно: $COUNT$",
+    "description": "BASE-031 UI string (pinnedWindowMergedToast).",
+    "placeholders": {
+      "query": {
+        "content": "$1",
+        "example": "react"
+      },
+      "count": {
+        "content": "$2",
+        "example": "4"
+      }
+    }
+  },
+  "windowMergedGenericToast": {
+    "message": "Объединено вкладок в это окно: $COUNT$",
+    "description": "BASE-031 UI string (windowMergedGenericToast).",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "4"
+      }
+    }
+  },
+  "mergeWindowIntoCurrent": {
+    "message": "Объединить с текущим окном",
+    "description": "BASE-031 UI string (mergeWindowIntoCurrent)."
+  },
+  "ctxMoveTabToCurrentWindow": {
+    "message": "Переместить в текущее окно",
+    "description": "BASE-031 UI string (ctxMoveTabToCurrentWindow)."
+  },
+  "ctxMoveTabToOtherWindow": {
+    "message": "Переместить в другое окно…",
+    "description": "BASE-031 UI string (ctxMoveTabToOtherWindow)."
+  },
+  "ctxMoveTabToWindowTitle": {
+    "message": "Переместить вкладку в окно…",
+    "description": "BASE-031 UI string (ctxMoveTabToWindowTitle)."
   }
 }

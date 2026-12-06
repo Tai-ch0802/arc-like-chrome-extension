@@ -58,12 +58,15 @@ Des milliers de signets ? Aucun problème !
 ### 🪟 Gestion multi-fenêtres
 - **Aperçu des fenêtres** : Affichage des onglets de toutes les fenêtres Chrome ouvertes directement dans la barre latérale, pas seulement de la fenêtre actuelle.
 - **Recherche globale** : Les résultats de la recherche incluent les onglets de toutes les fenêtres, permettant une navigation instantanée dans toute votre session.
+- **Épingler la recherche en fenêtre et fusion en un clic** : Extrayez les onglets filtrés dans une fenêtre dédiée sans recharger les pages (onglets épinglés et vue scindée préservés), puis fusionnez-les d’un clic en un groupe nommé d’après votre requête (annulation 10 s).
 
 ### 🔍 Recherche de niveau professionnel
 Ne vous contentez pas de chercher — trouvez instantanément.
 - **Filtrage par mots-clés multiples** : Prise en charge des mots-clés séparés par des espaces (ex : "google docs travail") pour un ciblage précis.
 - **Recherche par domaine** : Saisissez un domaine (comme `github.com`) pour filtrer instantanément les onglets et les signets provenant de sources spécifiques.
 - **Mise en évidence intelligente** : La mise en évidence en temps réel des mots-clés correspondants garde votre champ visuel clair.
+- **Historique de recherche partagé** : Un champ vide affiche vos mots-clés récents en pastilles synchronisées en direct entre la barre latérale et Spotlight (`Cmd/Ctrl+Shift+K`), hors frappes partielles et navigation privée.
+- **Nouveaux onglets maintenus visibles** : Les onglets ouverts dans la fenêtre courante pendant un filtre actif restent visibles jusqu’à effacement ou modification de la recherche.
 
 ### 🗂️ Espace de travail unifié
 - **Onglets verticaux** : Affichage des titres de page complets, sans compression.
@@ -71,6 +74,7 @@ Ne vous contentez pas de chercher — trouvez instantanément.
 - **Nommage personnalisé des fenêtres** : Attribuez des noms personnalisés à vos fenêtres (ex : "Travail", "Personnel") pour un contexte plus clair.
 - **Glisser-déposer** : Gestion intuitive — déplacement facile des éléments entre les onglets, les groupes et les dossiers de signets.
 - **Faire glisser pour enregistrer** : Faire glisser un onglet dans la zone des signets pour l'enregistrer instantanément ; faire glisser un signet dans la zone des onglets pour l'ouvrir.
+- **Indicateur audio et sourdine en un clic** : Bouton haut-parleur/muet permanent sur les onglets sonores ou muets (et badge sur les groupes/fenêtres repliés) pour couper le son sans quitter l’onglet actif.
 
 ### 🎨 Design Premium
 - **Mode Focus** : Un thème sombre élégant avec un contraste soigneusement ajusté pour réduire la fatigue oculaire.

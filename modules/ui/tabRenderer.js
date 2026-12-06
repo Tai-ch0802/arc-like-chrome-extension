@@ -4,6 +4,7 @@ import { ADD_TO_GROUP_ICON_SVG, BOOKMARK_ICON_SVG, PIN_ICON_SVG, renderIcon } fr
 import { tabListContainer } from './elements.js';
 import { GROUP_COLORS, hexToRgba } from './groupColors.js';
 import { reconcileDOM } from '../utils/domUtils.js';
+import { getTabAudioState, hasPlayingAudio } from '../utils/tabAudioUtils.js';
 import { initTabListeners, resetTabListeners as resetListeners } from './tab/tabListeners.js';
 import { buildSplitTabsMap, createSplitOrTabRenderer } from './tab/splitViewRenderer.js';
 import { getGroupMetaCache, buildSyntheticGroupView } from '../groupMetaCache.js';
@@ -66,6 +67,56 @@ export function getTabElementsCache() {
  */
 export function getGroupHeaderElementsCache() {
     return groupHeaderElementsCache;
+}
+
+export function applyAudioButtonState(audioBtn, tab) {
+    if (!audioBtn) return;
+    const state = getTabAudioState(tab);
+    if (audioBtn.dataset.audioState === state) return;
+    audioBtn.dataset.audioState = state;
+
+    if (state === 'silent') {
+        audioBtn.classList.add('hidden');
+        audioBtn.classList.remove('is-playing', 'is-muted');
+        return;
+    }
+
+    audioBtn.classList.remove('hidden');
+    if (state === 'playing') {
+        audioBtn.classList.add('is-playing');
+        audioBtn.classList.remove('is-muted');
+        audioBtn.innerHTML = renderIcon('volume_up', { size: 15 });
+        const label = api.getMessage('muteTab') || 'Mute tab';
+        audioBtn.title = label;
+        audioBtn.setAttribute('aria-label', label);
+    } else {
+        audioBtn.classList.add('is-muted');
+        audioBtn.classList.remove('is-playing');
+        audioBtn.innerHTML = renderIcon('volume_off', { size: 15 });
+        const label = api.getMessage('unmuteTab') || 'Unmute tab';
+        audioBtn.title = label;
+        audioBtn.setAttribute('aria-label', label);
+    }
+}
+
+export function createAudioButton(tab) {
+    const audioBtn = document.createElement('button');
+    audioBtn.type = 'button';
+    audioBtn.className = 'tab-audio-btn hidden';
+    audioBtn.tabIndex = -1;
+    audioBtn.dataset.action = 'toggle-mute';
+    applyAudioButtonState(audioBtn, tab);
+    return audioBtn;
+}
+
+export function createGroupAudioIndicator() {
+    const badge = document.createElement('span');
+    badge.className = 'group-audio-indicator hidden';
+    badge.innerHTML = renderIcon('volume_up', { size: 14 });
+    const label = api.getMessage('audioPlayingIndicator') || 'Playing audio';
+    badge.title = label;
+    badge.setAttribute('aria-label', label);
+    return badge;
 }
 
 function updateTabElement(tabItem, tab, displayGroupId = tab.groupId, syntheticGroupId = -1) {
@@ -131,9 +182,14 @@ function updateTabElement(tabItem, tab, displayGroupId = tab.groupId, syntheticG
             favicon.src = newSrc;
         }
     }
+
+    const audioBtn = tabItem._refs ? tabItem._refs.audioBtn : tabItem.querySelector('.tab-audio-btn');
+    if (audioBtn) {
+        applyAudioButtonState(audioBtn, tab);
+    }
 }
 
-function updateGroupHeaderElement(header, group) {
+function updateGroupHeaderElement(header, group, hasPlayingChild = false) {
     const isCollapsed = group.collapsed;
     const wasCollapsed = header.dataset.collapsed === 'true';
 
@@ -142,6 +198,12 @@ function updateGroupHeaderElement(header, group) {
         header.dataset.collapsed = isCollapsed ? 'true' : 'false';
         const arrow = header.querySelector('.tab-group-arrow');
         if (arrow) arrow.classList.toggle('is-collapsed', isCollapsed);
+    }
+
+    header.dataset.hasPlayingChild = hasPlayingChild ? 'true' : 'false';
+    const audioBadge = header.querySelector('.group-audio-indicator');
+    if (audioBadge) {
+        audioBadge.classList.toggle('hidden', !(isCollapsed && hasPlayingChild));
     }
 
     // Synthetic groups (ISSUE-263) carry a tooltip that may add a recovery hint.
@@ -167,8 +229,9 @@ function updateGroupHeaderElement(header, group) {
  * buildSyntheticGroupView() returns for a group the browser hides (ISSUE-263).
  * @param {{id:number, title:string, color:string, collapsed:boolean, tooltip?:string}} view
  * @param {boolean} synthetic
+ * @param {boolean} hasPlayingChild BASE-030 audio badge state
  */
-function createGroupHeaderElement(view, synthetic) {
+function createGroupHeaderElement(view, synthetic, hasPlayingChild = false) {
     const groupHeader = document.createElement('div');
     groupHeader.className = 'tab-group-header' + (synthetic ? ' is-synthetic' : '');
     groupHeader.tabIndex = 0;
@@ -193,12 +256,15 @@ function createGroupHeaderElement(view, synthetic) {
     const title = document.createElement('span');
     title.className = 'tab-group-title';
 
+    const audioBadge = createGroupAudioIndicator();
+
     groupHeader.appendChild(arrow);
     groupHeader.appendChild(colorDot);
     if (synthetic) groupHeader.insertAdjacentHTML('beforeend', PIN_ICON_SVG); // static, trusted markup
     groupHeader.appendChild(title);
+    groupHeader.appendChild(audioBadge);
 
-    updateGroupHeaderElement(groupHeader, view);
+    updateGroupHeaderElement(groupHeader, view, hasPlayingChild);
     return groupHeader;
 }
 
@@ -274,6 +340,8 @@ export function createTabElement(tab, { onAddToGroupClick, displayGroupId = tab.
     addToBookmarkBtn.title = addToBookmarkLabel;
     addToBookmarkBtn.setAttribute('aria-label', addToBookmarkLabel);
 
+    const audioBtn = createAudioButton(tab);
+
     const actionsContainer = document.createElement('div');
     actionsContainer.className = 'tab-actions';
     // ISSUE-257: no "add to group" affordance where the browser cannot group tabs.
@@ -283,13 +351,15 @@ export function createTabElement(tab, { onAddToGroupClick, displayGroupId = tab.
 
     tabItem.appendChild(favicon);
     tabItem.appendChild(titleWrapper);
+    tabItem.appendChild(audioBtn);
     tabItem.appendChild(actionsContainer);
 
     // Cache DOM references to avoid repeated querySelector calls
     tabItem._refs = {
         favicon,
         title,
-        titleWrapper
+        titleWrapper,
+        audioBtn
     };
 
     return tabItem;
@@ -396,13 +466,15 @@ export function renderTabsAndGroups(tabs, groups, {
             const synthetic = !group;
             const view = group || buildSyntheticGroupView(tab.groupId, tabsInThisGroup, groupMeta, api.getMessage);
 
+            const groupHasPlaying = hasPlayingAudio(tabsInThisGroup);
+
             let groupHeader = groupHeaderElementsCache.get(view.id);
             // Same id, other kind (Dia unpinned / re-pinned the group): rebuild the header.
             if (groupHeader && groupHeader.classList.contains('is-synthetic') !== synthetic) groupHeader = undefined;
             if (groupHeader) {
-                updateGroupHeaderElement(groupHeader, view);
+                updateGroupHeaderElement(groupHeader, view, groupHasPlaying);
             } else {
-                groupHeader = createGroupHeaderElement(view, synthetic);
+                groupHeader = createGroupHeaderElement(view, synthetic, groupHasPlaying);
             }
 
             if (!synthetic) groupHeader.dataset.groupId = view.id; // Ensure ID is set

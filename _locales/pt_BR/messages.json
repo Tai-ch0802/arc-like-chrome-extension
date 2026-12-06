@@ -1870,5 +1870,131 @@
   "syncScopeDesc": {
     "message": "Os Workspaces que você ativar, assinaturas RSS, fontes de notícias, regras de roteamento, preferências (tema, idioma, alternadores de seção) e sua lista de leitura.",
     "description": "One-sentence list of what syncs through Google Drive."
+  },
+  "muteTab": {
+    "message": "Silenciar guia",
+    "description": "Button tooltip and aria-label to mute an audible tab."
+  },
+  "unmuteTab": {
+    "message": "Ativar som da guia",
+    "description": "Button tooltip and aria-label to unmute a muted tab."
+  },
+  "audioPlayingIndicator": {
+    "message": "Reproduzindo áudio",
+    "description": "Badge tooltip and aria-label when a collapsed tab group or window contains a tab playing audio."
+  },
+  "searchHistoryHeader": {
+    "message": "Pesquisas recentes",
+    "description": "Header label for the recent search keywords bar."
+  },
+  "searchHistoryClearAll": {
+    "message": "Limpar",
+    "description": "Button label to clear all saved search history keywords."
+  },
+  "searchHistoryRemoveItem": {
+    "message": "Remover \"$QUERY$\"",
+    "description": "Aria-label and tooltip to remove a single saved search keyword.",
+    "placeholders": {
+      "query": {
+        "content": "$1",
+        "example": "github"
+      }
+    }
+  },
+  "pinSearchToWindowBtn": {
+    "message": "Fixar em janela ($COUNT$)",
+    "description": "BASE-031 UI string (pinSearchToWindowBtn).",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "4"
+      }
+    }
+  },
+  "pinnedWindowMergeBtn": {
+    "message": "Mesclar de volta",
+    "description": "BASE-031 UI string (pinnedWindowMergeBtn)."
+  },
+  "pinnedWindowMoreOptions": {
+    "message": "Mais opções de mesclagem",
+    "description": "BASE-031 UI string (pinnedWindowMoreOptions)."
+  },
+  "pinnedWindowUnpinBtn": {
+    "message": "Manter como janela normal",
+    "description": "BASE-031 UI string (pinnedWindowUnpinBtn)."
+  },
+  "pinnedWindowMergeUngrouped": {
+    "message": "Mesclar sem agrupar",
+    "description": "BASE-031 UI string (pinnedWindowMergeUngrouped)."
+  },
+  "pinnedWindowMergePickWindow": {
+    "message": "Mesclar em outra janela…",
+    "description": "BASE-031 UI string (pinnedWindowMergePickWindow)."
+  },
+  "windowPickerMergeTitle": {
+    "message": "Mesclar na janela…",
+    "description": "BASE-031 UI string (windowPickerMergeTitle)."
+  },
+  "windowFallbackPrefix": {
+    "message": "Janela",
+    "description": "BASE-031 UI string (windowFallbackPrefix)."
+  },
+  "pinnedWindowNoOtherWindowToast": {
+    "message": "Nenhuma outra janela aberta — mantida como janela normal.",
+    "description": "BASE-031 UI string (pinnedWindowNoOtherWindowToast)."
+  },
+  "pinnedWindowExtractedToast": {
+    "message": "$COUNT$ guia(s) de \"$QUERY$\" fixada(s) em uma nova janela",
+    "description": "BASE-031 UI string (pinnedWindowExtractedToast).",
+    "placeholders": {
+      "query": {
+        "content": "$1",
+        "example": "react"
+      },
+      "count": {
+        "content": "$2",
+        "example": "4"
+      }
+    }
+  },
+  "pinnedWindowMergedToast": {
+    "message": "$COUNT$ guia(s) de \"$QUERY$\" mesclada(s) nesta janela",
+    "description": "BASE-031 UI string (pinnedWindowMergedToast).",
+    "placeholders": {
+      "query": {
+        "content": "$1",
+        "example": "react"
+      },
+      "count": {
+        "content": "$2",
+        "example": "4"
+      }
+    }
+  },
+  "windowMergedGenericToast": {
+    "message": "$COUNT$ guia(s) mesclada(s) nesta janela",
+    "description": "BASE-031 UI string (windowMergedGenericToast).",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "4"
+      }
+    }
+  },
+  "mergeWindowIntoCurrent": {
+    "message": "Mesclar na janela atual",
+    "description": "BASE-031 UI string (mergeWindowIntoCurrent)."
+  },
+  "ctxMoveTabToCurrentWindow": {
+    "message": "Mover para a janela atual",
+    "description": "BASE-031 UI string (ctxMoveTabToCurrentWindow)."
+  },
+  "ctxMoveTabToOtherWindow": {
+    "message": "Mover para outra janela…",
+    "description": "BASE-031 UI string (ctxMoveTabToOtherWindow)."
+  },
+  "ctxMoveTabToWindowTitle": {
+    "message": "Mover guia para janela…",
+    "description": "BASE-031 UI string (ctxMoveTabToWindowTitle)."
   }
 }

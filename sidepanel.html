@@ -22,6 +22,19 @@
         <span id="drive-sync-badge" class="drive-sync-badge" hidden aria-hidden="true"></span>
     </div>
 
+    <!-- Pinned Search Window Banner (BASE-031): shown only when this window is a pinned search window -->
+    <div id="pinned-window-bar" class="pinned-window-bar hidden" role="region">
+        <div class="pinned-window-bar__info">
+            <span class="pinned-window-bar__pin" data-icon="push_pin" data-icon-size="14" aria-hidden="true"></span>
+            <span id="pinned-window-bar-label" class="pinned-window-bar__label"></span>
+        </div>
+        <div class="pinned-window-bar__actions">
+            <button type="button" id="pinned-window-merge-btn" class="pinned-window-bar__merge-btn"></button>
+            <button type="button" id="pinned-window-more-btn" class="pinned-window-bar__icon-btn" data-icon="expand_more" data-icon-size="14"></button>
+            <button type="button" id="pinned-window-unpin-btn" class="pinned-window-bar__icon-btn" data-icon="close" data-icon-size="14"></button>
+        </div>
+    </div>
+
     <div id="search-container">
         <div class="search-top-row">
             <div class="search-input-wrapper">
@@ -30,7 +43,11 @@
             </div>
             <button id="settings-toggle" title="Settings" aria-label="Settings" data-icon="settings"></button>
         </div>
-        <div id="search-result-count" class="hidden" aria-live="polite"></div>
+        <div id="search-history-bar" class="search-history-bar hidden"></div>
+        <div id="search-status-row" class="search-status-row">
+            <div id="search-result-count" class="hidden" aria-live="polite"></div>
+            <button type="button" id="pin-search-window-btn" class="pin-search-window-btn hidden"></button>
+        </div>
     </div>
 
     <div id="no-search-results" class="hidden" aria-live="polite">

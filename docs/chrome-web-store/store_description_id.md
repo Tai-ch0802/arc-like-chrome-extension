@@ -41,12 +41,15 @@ Have thousands of bookmarks? No problem!
 ### 🪟 Cross-Window Management
 - **Window Overview**: View tabs from all open Chrome windows directly in the sidebar, not just the current one.
 - **Global Search**: Search results include tabs from all windows, allowing for instant navigation across your entire session.
+- **Sematkan Hasil Pencarian & Gabung Satu Klik**: Pindahkan tab hasil filter ke jendela khusus tanpa memuat ulang halaman (menjaga tab sematan & pasangan tampilan terpisah), lalu gabungkan kembali satu klik menjadi grup bernama sesuai kata kunci (urungkan 10 detik).
 ### 🔍 Pencarian Tingkat Profesional
 Jangan hanya mencari—temukan secara instan.
 - **Penyaringan Multi-Kata Kunci**: Mendukung kata kunci yang dipisahkan spasi (mis. "google docs kerja") untuk penargetan yang tepat.
 - **Pencarian Domain**: Ketik domain (seperti `github.com`) untuk memfilter tab dan bookmark secara instan dari sumber tertentu.
 - **Penyorotan Cerdas**: Penyorotan waktu nyata dari kata kunci yang cocok menjaga fokus visual Anda tetap jelas.
 - **Mencakup Semua Bagian**: Pemfilteran, penyorotan, dan pencocokan domain kini mencakup semua bagian sidebar — termasuk Arsip baru.
+- **Riwayat Pencarian Bersama**: Kotak pencarian kosong menampilkan chip kata kunci terbaru yang tersinkron langsung antara bilah sisi dan Spotlight (`Cmd/Ctrl+Shift+K`), mengabaikan ketikan setengah jadi dan mode samaran.
+- **Tab Baru Tetap Terlihat Saat Filter**: Tab baru yang dibuka di jendela saat ini selama filter aktif tetap terlihat hingga pencarian dihapus atau diubah.
 
 ### 🗂️ Ruang Kerja Terpadu
 - **Tab Vertikal**: Lihat judul halaman lengkap, tidak lagi dipadatkan menjadi ikon kecil.
@@ -55,6 +58,7 @@ Jangan hanya mencari—temukan secara instan.
 - **Seret & Lepas**: Manajemen intuitif—pindahkan item dengan mudah antara tab, grup, dan folder bookmark.
 - **Seret untuk Menyimpan**: Seret tab ke area bookmark untuk menyimpannya secara instan; seret bookmark ke area tab untuk membukanya.
 - **Daftar Bacaan & RSS**: Pusat kurasi artikel pribadi Anda. Sinkronkan dengan Daftar Bacaan asli Chrome, berlangganan umpan RSS, dan kelola semuanya di satu tempat dengan deduplikasi dan penyortiran cerdas.
+- **Indikator Audio & Bisu Satu Klik**: Tombol speaker/bisu permanen pada tab bersuara atau dibisukan (serta lencana pada grup dan jendela yang diciutkan) untuk mematikan suara tanpa meninggalkan tab aktif.
 
 ### 🚦 Autopilot Tab (baru)
 - **Aturan Pengelompokan Otomatis**: Klik kanan sekali — setiap tab baru dari situs itu langsung masuk ke grupnya begitu dimuat. Kelola aturan sepenuhnya di Pengaturan, tersinkron antar perangkat.

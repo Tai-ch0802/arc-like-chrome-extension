@@ -10,10 +10,10 @@
 
 一個 Manifest V3 Chrome 擴充功能，在側邊欄提供 Arc 瀏覽器風格的垂直分頁管理，整合：
 
-- **分頁 + 書籤 + 閱讀清單**的統一面板，含 Linked Tabs（書籤↔分頁雙向關聯、防重複開分頁）
+- **分頁 + 書籤 + 閱讀清單**的統一面板，含 Linked Tabs（書籤↔分頁雙向關聯、防重複開分頁）與分頁音訊／一鍵靜音控制
 - **本機 AI**（Chrome 內建 Gemini Nano，零設定、零 API key）：群組自動命名、分頁清理建議、hover 摘要、自然語言搜尋
-- **Workspaces**：分頁快照儲存/還原，metadata 跨裝置同步，可選 Google Drive 備份
-- **Spotlight 搜尋**（Cmd/Ctrl+Shift+K 置中彈窗）
+- **Workspaces 與釘選搜尋視窗**：工作區分頁快照儲存/還原與可選 Google Drive 同步；搜尋結果支援零重載釘選為獨立視窗並一鍵合併回原視窗成組
+- **Spotlight 搜尋**（Cmd/Ctrl+Shift+K 置中彈窗，與側邊欄即時共用搜尋關鍵字歷史）
 - **Bookmark Tools**：多標籤、重複書籤清理、死連結掃描
 
 技術棧：Vanilla JavaScript (ES6+)、無 UI 框架、唯一執行期依賴 Sortable.js。

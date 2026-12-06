@@ -23,6 +23,8 @@ import { initAiRoutingToast } from './modules/ui/routingRuleUI.js';
 import { initArchiveSection } from './modules/ui/archiveRenderer.js';
 import { initDriveSyncBadge } from './modules/ui/driveSyncBadge.js';
 import { getGroupMetaCache } from './modules/groupMetaCache.js';
+import { initSearchHistory, recordSearchQuery } from './modules/searchHistoryStore.js';
+import { initPinnedWindows } from './modules/window/pinnedWindowStore.js';
 
 // --- Spotlight 轉送動作處理 ---
 
@@ -51,12 +53,16 @@ const PANEL_ACTION_HANDLERS = {
     },
 };
 
-// 本 panel 所屬視窗 id:消費轉送動作前必須先知道「我是誰」(定址守門用)。
+// 本 panel 所屬視窗 id:消費轉送動作與搜尋豁免過濾前必須先知道「我是誰」(定址守門用)。
+let resolvedMyWindowId = null;
 let myWindowIdPromise = null;
 function getMyWindowId() {
     if (!myWindowIdPromise) {
         myWindowIdPromise = chrome.windows.getCurrent()
-            .then(w => w.id)
+            .then(w => {
+                resolvedMyWindowId = w && typeof w.id === 'number' ? w.id : null;
+                return resolvedMyWindowId;
+            })
             .catch(() => null);
     }
     return myWindowIdPromise;
@@ -133,9 +139,13 @@ async function updateTabList() {
         api.getAllWindowsWithTabs(),
         api.getAllTabGroups()
     ]);
+    resolvedMyWindowId = currentWindow.id;
     const groupMeta = getGroupMetaCache();
     ui.renderTabsAndGroups(tabs, groups, { onAddToGroupClick: handleAddToGroupClick, groupMeta });
-    ui.renderOtherWindowsSection(allWindows, currentWindow.id, allGroups, { groupMeta });
+    ui.renderOtherWindowsSection(allWindows, currentWindow.id, allGroups, {
+        currentWindowIncognito: Boolean(currentWindow.incognito),
+        groupMeta,
+    });
     // ISSUE-263: remember title/color of every group the browser reports (all
     // windows) so a group Dia later pins — gone from tabGroups, groupId kept on
     // its tabs, no event fired — can still be labelled by a later render. Runs
@@ -239,7 +249,10 @@ async function initialize() {
         state.initAiCleanupVisibility(), // Load AI Cleanup visibility state
         state.initPageReaderVisibility(), // Load Page Reader visibility state
         state.initNewswireVisibility(), // Load Newswire visibility state (BASE-016)
-        state.initTabGroupingAvailability() // ISSUE-257: tab groups unusable on Dia → hide grouping UI
+        state.initTabGroupingAvailability(), // ISSUE-257: tab groups unusable on Dia → hide grouping UI
+        initSearchHistory(), // BASE-030: shared recent search keywords
+        initPinnedWindows(), // BASE-031: pinned search window metadata before first updateTabList
+        getMyWindowId() // Resolve own windowId before registering global tabs.onCreated listener
     ]);
 
     // ISSUE-257: a capability flag flipped (apiManager's guard observed a
@@ -395,7 +408,14 @@ function addEventListeners() {
     const debouncedRefreshBookmarks = debounce(refreshBookmarks, 250);
     const debouncedBuildBookmarkCache = debounce(state.buildBookmarkCache, 250);
 
-    chrome.tabs.onCreated.addListener(updateTabList);
+    chrome.tabs.onCreated.addListener((tab) => {
+        // `tabs.onCreated` fires across ALL windows; only exempt tabs opened in
+        // THIS sidepanel's window so unrelated tabs in Other Windows stay filtered (PR #266 review #6a).
+        if (tab && typeof tab.id === 'number' && resolvedMyWindowId !== null && tab.windowId === resolvedMyWindowId) {
+            search.notifyTabCreatedDuringSearch(tab.id);
+        }
+        updateTabList();
+    });
     chrome.tabs.onActivated.addListener(updateTabList);
     chrome.tabs.onMoved.addListener(updateTabList);
     chrome.tabs.onAttached.addListener(updateTabList);
@@ -403,6 +423,7 @@ function addEventListeners() {
 
     // onRemoved can fire rapidly when closing multiple tabs
     chrome.tabs.onRemoved.addListener(async (tabId) => {
+        search.notifyTabRemoved(tabId);
         await state.removeLinkedTabByTabId(tabId);
         hoverSummarize.removeFromCache(tabId); // Clean up hover summarize cache
         debouncedUpdateTabList();
@@ -474,6 +495,18 @@ function addEventListeners() {
 // --- 搜尋 UI 事件處理 ---
 
 function initializeSearchUI() {
+    const historyBar = ui.initSearchHistoryBar({
+        container: ui.searchHistoryBar,
+        inputEl: ui.searchBox,
+        commitOnArrowDown: true,
+        onSelectQuery: (query) => {
+            ui.searchBox.value = query;
+            ui.clearSearchBtn.classList.remove('hidden');
+            ui.searchBox.focus();
+            search.handleSearch();
+        },
+    });
+
     // 監聽搜尋框輸入，顯示/隱藏清除按鈕
     ui.searchBox.addEventListener('input', () => {
         if (ui.searchBox.value.trim().length > 0) {
@@ -483,23 +516,54 @@ function initializeSearchUI() {
         }
     });
 
-    const clearSearch = () => {
+    const clearSearch = ({ restoreFocus = true } = {}) => {
         ui.searchBox.value = '';
         ui.clearSearchBtn.classList.add('hidden');
-        ui.searchBox.focus();
+        if (restoreFocus) {
+            ui.searchBox.focus();
+        }
         search.handleSearch(); // 觸發搜尋以重置顯示
+        historyBar.refresh();
     };
 
     // 清除按鈕事件
-    ui.clearSearchBtn.addEventListener('click', clearSearch);
+    ui.clearSearchBtn.addEventListener('click', () => clearSearch());
 
     if (ui.clearSearchCtaBtn) {
-        ui.clearSearchCtaBtn.addEventListener('click', clearSearch);
+        ui.clearSearchCtaBtn.addEventListener('click', () => clearSearch());
+    }
+
+    // BASE-031: 釘選搜尋結果為新視窗 & 釘選視窗頂部回歸狀態列
+    ui.initPinnedWindowUI({
+        clearSearch,
+        onRefreshTabs: updateTabList,
+    }).catch(err => console.warn('[pinnedWindow] init failed:', err));
+
+    // Commit active search query to history when user activates a search result row
+    // Capture phase ensures item handlers calling stopPropagation() still commit the query.
+    const RESULT_ROW_SELECTOR = '.tab-item, .bookmark-item, .reading-list-item, .archive-item, .newswire-item';
+    if (ui.contentContainer) {
+        ui.contentContainer.addEventListener('click', (e) => {
+            if (ui.searchBox.value.trim().length === 0) return;
+            if (e.target && e.target.closest && e.target.closest(RESULT_ROW_SELECTOR)) {
+                recordSearchQuery(ui.searchBox.value);
+            }
+        }, { capture: true });
+        ui.contentContainer.addEventListener('keydown', (e) => {
+            if (e.key !== 'Enter' || ui.searchBox.value.trim().length === 0) return;
+            if (e.target && e.target.closest && e.target.closest(RESULT_ROW_SELECTOR)) {
+                recordSearchQuery(ui.searchBox.value);
+            }
+        }, { capture: true });
     }
 
     // 監聽搜尋結果更新事件
     document.addEventListener('searchResultUpdated', (e) => {
-        ui.updateSearchResultCount(e.detail.tabCount, e.detail.bookmarkCount);
+        ui.updateSearchResultCount(
+            e.detail.tabCount,
+            e.detail.bookmarkCount,
+            e.detail.pinCandidateTabIds
+        );
     });
 }
 

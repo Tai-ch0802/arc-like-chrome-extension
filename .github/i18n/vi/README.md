@@ -58,12 +58,15 @@ Có hàng ngàn dấu trang? Không vấn đề gì!
 ### 🪟 Quản lý đa cửa sổ
 - **Tổng quan cửa sổ**: Xem các tab từ tất cả các cửa sổ Chrome đang mở trực tiếp trong thanh bên, không chỉ cửa sổ hiện tại.
 - **Tìm kiếm toàn cục**: Kết quả tìm kiếm bao gồm các tab từ tất cả các cửa sổ, cho phép bạn điều hướng tức thì trong toàn bộ phiên làm việc.
+- **Ghim kết quả tìm kiếm thành cửa sổ & gộp một chạm**: Tách các thẻ đang lọc sang cửa sổ riêng không tải lại trang (giữ nguyên thẻ ghim và cặp chia đôi màn hình), sau đó gộp lại thành nhóm mang tên từ khóa kèm hoàn tác 10 giây.
 
 ### 🔍 Tìm kiếm chuyên nghiệp
 Không chỉ tìm kiếm — mà là tìm thấy ngay lập tức.
 - **Lọc nhiều từ khóa**: Hỗ trợ các từ khóa cách nhau bằng dấu cách (ví dụ: "google docs work") để nhắm mục tiêu chính xác.
 - **Tìm kiếm theo tên miền**: Nhập một tên miền (như `github.com`) để lọc ngay các tab và dấu trang từ các nguồn cụ thể.
 - **Làm nổi bật thông minh**: Làm nổi bật theo thời gian thực các từ khóa trùng khớp giúp tiêu điểm thị giác của bạn luôn rõ ràng.
+- **Lịch sử tìm kiếm dùng chung**: Nhấp ô tìm kiếm trống để mở các thẻ từ khóa gần đây đồng bộ trực tiếp giữa thanh bên và Spotlight (`Cmd/Ctrl+Shift+K`), không lưu từ gõ dở hay ẩn danh.
+- **Giữ hiển thị thẻ mới khi lọc**: Thẻ mới mở trong cửa sổ hiện tại khi bộ lọc đang bật vẫn hiển thị cho đến khi xóa hoặc sửa từ khóa.
 
 ### 🗂️ Không gian làm việc thống nhất
 - **Tab dọc**: Xem tiêu đề trang đầy đủ mà không bị nén.
@@ -71,6 +74,7 @@ Không chỉ tìm kiếm — mà là tìm thấy ngay lập tức.
 - **Đặt tên cửa sổ tùy chỉnh**: Gán tên tùy chỉnh cho các cửa sổ của bạn (ví dụ: "Công việc", "Cá nhân") để có ngữ cảnh rõ ràng hơn.
 - **Kéo và thả**: Quản lý trực quan — di chuyển các mục dễ dàng giữa các tab, nhóm và thư mục dấu trang.
 - **Kéo để lưu**: Kéo một tab vào vùng dấu trang để lưu ngay lập tức; kéo một dấu trang vào vùng tab để mở.
+- **Chỉ báo âm thanh & tắt tiếng một chạm**: Nút loa luôn hiển thị trên thẻ đang phát tiếng hoặc tắt tiếng (kèm huy hiệu ở nhóm và cửa sổ thu gọn) giúp bật/tắt tiếng không cần rời thẻ đang xem.
 
 ### 🎨 Thiết kế cao cấp
 - **Chế độ Tập trung**: Một chủ đề tối bóng bẩy với độ tương phản được điều chỉnh cẩn thận để giảm mỏi mắt.
