@@ -1,33 +1,153 @@
 /**
  * Spotlight controller — renders dataProvider results into the popup window,
- * keyboard navigation + Enter to execute. The window itself is the overlay,
- * so there is no open/close/backdrop logic here (Esc / blur close the window).
+ * provides O(1) keyboard navigation, instant frame-aligned filtering, keyed DOM
+ * row reuse (zero favicon flicker), and Enter / Quick-Shortcut execution.
  */
 import * as api from '../apiManager.js';
-import { searchAll } from '../commandPalette/dataProvider.js';
-import { debounce } from '../utils/functionUtils.js';
+import { searchAll, invalidateSpotlightCorpus } from '../commandPalette/dataProvider.js';
 import { isImageSrc } from '../utils/iconUtils.js';
-import { renderIcon, renderIconEl, hasIcon } from '../icons.js';
+import { renderIconEl, hasIcon } from '../icons.js';
 import { recordSearchQuery } from '../searchHistoryStore.js';
 import { initSearchHistoryBar } from '../ui/searchHistoryUI.js';
 
-let inputEl, resultsEl;
-/** @type {Array<{item: object, row: HTMLElement}>} */
+const IS_MAC_PLATFORM = typeof navigator !== 'undefined'
+    && /Mac|iPod|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
+const SHORTCUT_PREFIX = IS_MAC_PLATFORM ? '⌘' : 'Alt+';
+
+let inputEl = null;
+let resultsEl = null;
+
+/**
+ * @typedef {Object} ActiveResultEntry
+ * @property {object} item
+ * @property {HTMLElement} row
+ * @property {HTMLElement|null} shortcutEl
+ * @property {string} baseShortcut
+ */
+
+/** @type {ActiveResultEntry[]} */
 let currentResults = [];
 let activeIndex = 0;
-/** Monotonic id so a late-arriving stale refresh() doesn't overwrite a newer one. */
+let appliedActiveIndex = -1;
+
+/** Monotonic request id so late-arriving stale `refresh()` calls never overwrite newer ones. */
 let currentRequestId = 0;
 
+/** Frame-coalesced input refresh & scroll handles. */
+let pendingRefreshRaf = null;
+let pendingRefreshTimer = null;
+let pendingScrollRaf = null;
+let pendingScrollTarget = null;
+
+/** AbortController for clean re-initialization in tests. */
+let controllerAbort = null;
+
+/** Keyed DOM pools for zero-flicker row & header reuse across keystrokes. */
+/** @type {Map<string, {row: HTMLElement, iconEl: HTMLElement, titleEl: HTMLElement, subtitleEl: HTMLElement|null, metaEl: HTMLElement, shortcutEl: HTMLElement, iconSig: string, titleText: string, subtitleText: string}>} */
+const rowPool = new Map();
+/** @type {Map<string, HTMLElement>} */
+const headerPool = new Map();
+let emptyStateEl = null;
+
+function cancelScheduledRefresh() {
+    if (pendingRefreshRaf !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(pendingRefreshRaf);
+        pendingRefreshRaf = null;
+    }
+    if (pendingRefreshTimer !== null) {
+        clearTimeout(pendingRefreshTimer);
+        pendingRefreshTimer = null;
+    }
+}
+
+function cancelScheduledScroll() {
+    if (pendingScrollRaf !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(pendingScrollRaf);
+        pendingScrollRaf = null;
+    }
+    pendingScrollTarget = null;
+}
+
+function scheduleRefresh() {
+    if (pendingRefreshRaf !== null || pendingRefreshTimer !== null) return;
+    if (typeof requestAnimationFrame === 'function') {
+        pendingRefreshRaf = requestAnimationFrame(() => {
+            pendingRefreshRaf = null;
+            refresh();
+        });
+    } else {
+        pendingRefreshTimer = setTimeout(() => {
+            pendingRefreshTimer = null;
+            refresh();
+        }, 16);
+    }
+}
+
+function scheduleScrollIntoView(rowEl) {
+    pendingScrollTarget = rowEl;
+    if (pendingScrollRaf !== null) return;
+    if (typeof requestAnimationFrame === 'function') {
+        pendingScrollRaf = requestAnimationFrame(() => {
+            pendingScrollRaf = null;
+            const target = pendingScrollTarget;
+            pendingScrollTarget = null;
+            if (target && target.isConnected && typeof target.scrollIntoView === 'function') {
+                target.scrollIntoView({ block: 'nearest' });
+            }
+        });
+    } else if (rowEl && typeof rowEl.scrollIntoView === 'function') {
+        pendingScrollTarget = null;
+        rowEl.scrollIntoView({ block: 'nearest' });
+    }
+}
+
 export function initSpotlight() {
-    inputEl = document.getElementById('spotlight-input');
-    resultsEl = document.getElementById('spotlight-results');
+    if (controllerAbort) {
+        controllerAbort.abort();
+    }
+    cancelScheduledRefresh();
+    cancelScheduledScroll();
+
+    const nextInput = document.getElementById('spotlight-input');
+    const nextResults = document.getElementById('spotlight-results');
     const historyBarEl = document.getElementById('spotlight-history-bar');
-    if (!inputEl || !resultsEl) return;
+    if (!nextInput || !nextResults) return;
+
+    if (nextResults !== resultsEl) {
+        rowPool.clear();
+        headerPool.clear();
+        emptyStateEl = null;
+    }
+
+    inputEl = nextInput;
+    resultsEl = nextResults;
+    currentResults = [];
+    activeIndex = 0;
+    appliedActiveIndex = -1;
+
+    controllerAbort = new AbortController();
+    const { signal } = controllerAbort;
+
+    // Ensure fresh candidate snapshot at the start of a popup session
+    invalidateSpotlightCorpus('all');
 
     inputEl.setAttribute('aria-label', api.getMessage('cmdPaletteAriaLabel') || 'Search');
-    inputEl.addEventListener('input', debouncedRefresh);
-    inputEl.addEventListener('keydown', handleInputKeydown);
-    document.addEventListener('keydown', handleEscapeKeydown);
+    inputEl.addEventListener('input', scheduleRefresh, { signal });
+    inputEl.addEventListener('keydown', handleInputKeydown, { signal });
+    document.addEventListener('keydown', handleEscapeKeydown, { signal });
+
+    // Single delegated click listener on results container instead of per-row closures
+    resultsEl.addEventListener('click', (e) => {
+        const row = e.target && typeof e.target.closest === 'function'
+            ? e.target.closest('.cmd-palette-row')
+            : null;
+        if (!row) return;
+        const idx = parseInt(row.dataset.index, 10);
+        if (!Number.isNaN(idx) && idx >= 0 && idx < currentResults.length) {
+            setActive(idx);
+            executeActive();
+        }
+    }, { signal });
 
     initSearchHistoryBar({
         container: historyBarEl,
@@ -41,126 +161,334 @@ export function initSpotlight() {
     });
 
     inputEl.focus();
-    refresh(); // 空白 → 引導預設
+    return refresh(); // Initial empty query -> guided defaults
 }
 
 function handleEscapeKeydown(e) {
-    if (e.key === 'Escape') { e.preventDefault(); window.close(); }
+    if (e.key === 'Escape') {
+        e.preventDefault();
+        window.close();
+    }
 }
 
 function handleInputKeydown(e) {
-    if (e.key === 'ArrowDown') { e.preventDefault(); moveActive(1); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); moveActive(-1); }
-    else if (e.key === 'Enter') { e.preventDefault(); executeActive(); }
+    if (e.key === 'ArrowDown' || (e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'n')) {
+        e.preventDefault();
+        moveActive(1);
+        return;
+    }
+    if (e.key === 'ArrowUp' || (e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'p')) {
+        e.preventDefault();
+        moveActive(-1);
+        return;
+    }
+    if (e.key === 'PageDown') {
+        e.preventDefault();
+        moveActive(5);
+        return;
+    }
+    if (e.key === 'PageUp') {
+        e.preventDefault();
+        moveActive(-5);
+        return;
+    }
+    if (e.key === 'Enter') {
+        e.preventDefault();
+        executeActive();
+        return;
+    }
+    // Quick-jump shortcut: Cmd+1..9 (macOS) or Alt+1..9 -> select & execute item 1..9
+    if ((e.metaKey || e.altKey) && !e.ctrlKey && !e.shiftKey && e.key >= '1' && e.key <= '9') {
+        const targetIdx = e.key.charCodeAt(0) - 49; // '1' -> 0
+        if (targetIdx >= 0 && targetIdx < currentResults.length) {
+            e.preventDefault();
+            setActive(targetIdx);
+            executeActive();
+        }
+    }
 }
 
-const debouncedRefresh = debounce(() => refresh(), 100);
-
-async function refresh() {
+export async function refresh() {
+    cancelScheduledRefresh();
+    if (!inputEl || !resultsEl) return;
     const myId = ++currentRequestId;
     const query = inputEl.value;
     const groups = await searchAll(query);
-    if (myId !== currentRequestId) return; // 丟棄過期結果
+    if (myId !== currentRequestId) return; // Discard superseded query result
     renderGroups(groups);
 }
 
-function renderGroups(groups) {
-    resultsEl.innerHTML = '';
-    currentResults = [];
-    activeIndex = 0;
-
-    if (groups.length === 0) {
-        inputEl.removeAttribute('aria-activedescendant');
-        const empty = document.createElement('div');
-        empty.className = 'cmd-palette-empty';
-        empty.textContent = api.getMessage('cmdPaletteEmpty') || 'No results';
-        resultsEl.appendChild(empty);
+/**
+ * Minimal in-place child reconciliation so unchanged rows remain attached
+ * (avoiding layout thrash and favicon `<img>` re-decoding while typing).
+ * @param {HTMLElement} container
+ * @param {HTMLElement[]} desired
+ */
+function reconcileResultsDOM(container, desired) {
+    if (container.childNodes.length === 0) {
+        if (desired.length === 0) return;
+        const frag = document.createDocumentFragment();
+        for (let i = 0; i < desired.length; i++) {
+            frag.appendChild(desired[i]);
+        }
+        container.appendChild(frag);
         return;
     }
 
-    const frag = document.createDocumentFragment();
-    for (const group of groups) {
-        const header = document.createElement('div');
-        header.className = 'cmd-palette-group-header';
-        header.textContent = api.getMessage(group.titleKey) || group.titleKey;
-        frag.appendChild(header);
-        for (const item of group.items) {
-            const row = buildRow(item, currentResults.length);
-            currentResults.push({ item, row });
-            frag.appendChild(row);
+    let cursor = container.firstChild;
+    for (let i = 0; i < desired.length; i++) {
+        const node = desired[i];
+        if (node === cursor) {
+            cursor = cursor.nextSibling;
+        } else {
+            container.insertBefore(node, cursor);
         }
     }
-    resultsEl.appendChild(frag);
-    setActive(0);
+    while (cursor) {
+        const next = cursor.nextSibling;
+        container.removeChild(cursor);
+        cursor = next;
+    }
 }
 
-function buildRow(item, index) {
-    const row = document.createElement('div');
-    row.className = 'cmd-palette-row';
-    row.dataset.index = String(index);
-    row.id = `spotlight-row-${index}`;
-    row.setAttribute('role', 'option');
-    row.setAttribute('aria-selected', 'false');
+function getOrCreateGroupHeader(group) {
+    const key = group.type || group.titleKey;
+    let header = headerPool.get(key);
+    const label = api.getMessage(group.titleKey) || group.titleKey;
+    if (!header) {
+        header = document.createElement('div');
+        header.className = 'cmd-palette-group-header';
+        header.textContent = label;
+        headerPool.set(key, header);
+    } else if (header.textContent !== label) {
+        header.textContent = label;
+    }
+    return header;
+}
 
-    const icon = document.createElement('span');
-    icon.className = 'cmd-palette-icon';
-    // item.icon 可能是 favicon URL/URI 或短字串(emoji/glyph)。凡可作 <img> 來源的 scheme
-    // (http/https/chrome/chrome-extension/data/blob/file)都以圖片渲染;其餘才當文字。
-    // 漏掉 data: 等 scheme 會讓 data URI favicon(分頁常見)被當成 textContent,在固定寬度的
-    // 圖示框內水平溢出而與相鄰列文字重疊。
-    // dispatch 順序固定:① favicon URL/URI → <img>(real favicon 優先,且避免 data: URI 被
-    // 當文字溢出);② 已註冊的 Material Symbols icon-id → 內嵌 SVG;③ 其餘 → 文字(emoji/glyph)。
-    const iconStr = typeof item.icon === 'string' ? item.icon : '';
+function populateIconElement(iconEl, iconStr) {
     if (isImageSrc(iconStr)) {
         const img = document.createElement('img');
         img.src = iconStr;
         img.alt = '';
-        img.onerror = () => { img.replaceWith(renderIconEl('language', { size: 16 })); };
-        icon.appendChild(img);
+        img.onerror = () => {
+            img.replaceWith(renderIconEl('language', { size: 16 }));
+        };
+        iconEl.replaceChildren(img);
     } else if (hasIcon(iconStr)) {
-        icon.innerHTML = renderIcon(iconStr, { size: 16 });
+        iconEl.replaceChildren(renderIconEl(iconStr, { size: 16 }));
     } else {
-        icon.textContent = iconStr || '•';
+        iconEl.textContent = iconStr || '•';
     }
-
-    const meta = document.createElement('div');
-    meta.className = 'cmd-palette-meta';
-    const title = document.createElement('div');
-    title.className = 'cmd-palette-title';
-    title.textContent = item.titleKey ? (api.getMessage(item.titleKey) || item.titleKey) : (item.title || '');
-    meta.appendChild(title);
-    if (item.subtitle) {
-        const subtitle = document.createElement('div');
-        subtitle.className = 'cmd-palette-subtitle';
-        subtitle.textContent = item.subtitle;
-        meta.appendChild(subtitle);
-    }
-
-    row.appendChild(icon);
-    row.appendChild(meta);
-    row.addEventListener('click', () => {
-        activeIndex = parseInt(row.dataset.index, 10) || 0;
-        executeActive();
-    });
-    return row;
 }
 
-function setActive(index) {
-    if (currentResults.length === 0) return;
-    activeIndex = Math.max(0, Math.min(currentResults.length - 1, index));
-    currentResults.forEach((r, i) => {
-        const on = i === activeIndex;
-        r.row.classList.toggle('active', on);
-        r.row.setAttribute('aria-selected', on ? 'true' : 'false');
-    });
-    const active = currentResults[activeIndex];
+function getOrUpdateRow(item, index) {
+    const key = item.id || `${item.type}-${index}`;
+    const iconStr = typeof item.icon === 'string' ? item.icon : '';
+    const resolvedTitle = item.titleKey
+        ? (api.getMessage(item.titleKey) || item.titleKey)
+        : (item.title || '');
+    const resolvedSubtitle = item.subtitle || '';
+    const baseShortcut = index < 9 ? `${SHORTCUT_PREFIX}${index + 1}` : '';
+    const rowId = `spotlight-row-${index}`;
+    const indexStr = String(index);
+
+    let rec = rowPool.get(key);
+    if (!rec) {
+        const row = document.createElement('div');
+        row.className = 'cmd-palette-row';
+        row.dataset.index = indexStr;
+        row.id = rowId;
+        row.setAttribute('role', 'option');
+        row.setAttribute('aria-selected', 'false');
+
+        const iconEl = document.createElement('span');
+        iconEl.className = 'cmd-palette-icon';
+        populateIconElement(iconEl, iconStr);
+
+        const metaEl = document.createElement('div');
+        metaEl.className = 'cmd-palette-meta';
+
+        const titleEl = document.createElement('div');
+        titleEl.className = 'cmd-palette-title';
+        titleEl.textContent = resolvedTitle;
+        metaEl.appendChild(titleEl);
+
+        let subtitleEl = null;
+        if (resolvedSubtitle) {
+            subtitleEl = document.createElement('div');
+            subtitleEl.className = 'cmd-palette-subtitle';
+            subtitleEl.textContent = resolvedSubtitle;
+            metaEl.appendChild(subtitleEl);
+        }
+
+        const shortcutEl = document.createElement('span');
+        shortcutEl.className = 'cmd-palette-shortcut cmd-palette-subtitle';
+        shortcutEl.setAttribute('aria-hidden', 'true');
+        shortcutEl.textContent = baseShortcut;
+
+        row.appendChild(iconEl);
+        row.appendChild(metaEl);
+        row.appendChild(shortcutEl);
+
+        rec = {
+            row,
+            iconEl,
+            titleEl,
+            subtitleEl,
+            metaEl,
+            shortcutEl,
+            iconSig: iconStr,
+            titleText: resolvedTitle,
+            subtitleText: resolvedSubtitle,
+        };
+        rowPool.set(key, rec);
+    } else {
+        const { row } = rec;
+        if (row.classList.contains('active')) {
+            row.classList.remove('active');
+        }
+        if (row.getAttribute('aria-selected') !== 'false') {
+            row.setAttribute('aria-selected', 'false');
+        }
+        if (row.dataset.index !== indexStr) {
+            row.dataset.index = indexStr;
+        }
+        if (row.id !== rowId) {
+            row.id = rowId;
+        }
+        if (rec.iconSig !== iconStr) {
+            populateIconElement(rec.iconEl, iconStr);
+            rec.iconSig = iconStr;
+        }
+        if (rec.titleText !== resolvedTitle) {
+            rec.titleEl.textContent = resolvedTitle;
+            rec.titleText = resolvedTitle;
+        }
+        if (rec.subtitleText !== resolvedSubtitle) {
+            if (resolvedSubtitle) {
+                if (!rec.subtitleEl) {
+                    rec.subtitleEl = document.createElement('div');
+                    rec.subtitleEl.className = 'cmd-palette-subtitle';
+                    rec.metaEl.appendChild(rec.subtitleEl);
+                }
+                rec.subtitleEl.textContent = resolvedSubtitle;
+            } else if (rec.subtitleEl && rec.subtitleEl.parentNode) {
+                rec.subtitleEl.remove();
+            }
+            rec.subtitleText = resolvedSubtitle;
+        }
+        if (rec.shortcutEl.textContent !== baseShortcut) {
+            rec.shortcutEl.textContent = baseShortcut;
+        }
+    }
+
+    return {
+        item,
+        row: rec.row,
+        shortcutEl: rec.shortcutEl,
+        baseShortcut,
+    };
+}
+
+function renderGroups(groups) {
+    // Deactivate previously highlighted row before rebuilding list view
+    if (appliedActiveIndex >= 0 && appliedActiveIndex < currentResults.length) {
+        const prev = currentResults[appliedActiveIndex];
+        prev.row.classList.remove('active');
+        prev.row.setAttribute('aria-selected', 'false');
+        if (prev.shortcutEl) prev.shortcutEl.textContent = prev.baseShortcut;
+    }
+
+    currentResults = [];
+    activeIndex = 0;
+    appliedActiveIndex = -1;
+
+    if (groups.length === 0) {
+        inputEl.removeAttribute('aria-activedescendant');
+        if (!emptyStateEl) {
+            emptyStateEl = document.createElement('div');
+            emptyStateEl.className = 'cmd-palette-empty';
+        }
+        const emptyMsg = api.getMessage('cmdPaletteEmpty') || 'No results';
+        if (emptyStateEl.textContent !== emptyMsg) {
+            emptyStateEl.textContent = emptyMsg;
+        }
+        reconcileResultsDOM(resultsEl, [emptyStateEl]);
+        return;
+    }
+
+    const desiredChildren = [];
+    for (let g = 0; g < groups.length; g++) {
+        const group = groups[g];
+        desiredChildren.push(getOrCreateGroupHeader(group));
+        const items = group.items;
+        for (let i = 0; i < items.length; i++) {
+            const entry = getOrUpdateRow(items[i], currentResults.length);
+            currentResults.push(entry);
+            desiredChildren.push(entry.row);
+        }
+    }
+
+    // Prune unbounded pool growth if corpus had thousands of transient unique items
+    if (rowPool.size > 512) {
+        const activeKeys = new Set(currentResults.map((r) => r.item.id));
+        for (const k of rowPool.keys()) {
+            if (!activeKeys.has(k)) rowPool.delete(k);
+            if (rowPool.size <= 256) break;
+        }
+    }
+
+    reconcileResultsDOM(resultsEl, desiredChildren);
+    setActive(0);
+}
+
+/**
+ * O(1) active selection update: mutates ONLY the outgoing active row and incoming
+ * active row rather than looping across all rendered results, and coalesces
+ * `scrollIntoView({ block: 'nearest' })` to at most once per animation frame.
+ *
+ * @param {number} index
+ */
+export function setActive(index) {
+    const total = currentResults.length;
+    if (total === 0) return;
+
+    const nextIndex = Math.max(0, Math.min(total - 1, index));
+    if (nextIndex === appliedActiveIndex) {
+        activeIndex = nextIndex;
+        return;
+    }
+
+    if (appliedActiveIndex >= 0 && appliedActiveIndex < total) {
+        const prev = currentResults[appliedActiveIndex];
+        prev.row.classList.remove('active');
+        prev.row.setAttribute('aria-selected', 'false');
+        if (prev.shortcutEl) {
+            prev.shortcutEl.textContent = prev.baseShortcut;
+        }
+    }
+
+    activeIndex = nextIndex;
+    appliedActiveIndex = nextIndex;
+
+    const active = currentResults[nextIndex];
     if (active) {
-        inputEl.setAttribute('aria-activedescendant', active.row.id);
-        active.row.scrollIntoView({ block: 'nearest' });
+        active.row.classList.add('active');
+        active.row.setAttribute('aria-selected', 'true');
+        if (active.shortcutEl) {
+            active.shortcutEl.textContent = '↵';
+        }
+        if (inputEl) {
+            inputEl.setAttribute('aria-activedescendant', active.row.id);
+        }
+        scheduleScrollIntoView(active.row);
     }
 }
 
-function moveActive(delta) { setActive(activeIndex + delta); }
+export function moveActive(delta) {
+    setActive(activeIndex + delta);
+}
 
 async function executeActive() {
     const current = currentResults[activeIndex];

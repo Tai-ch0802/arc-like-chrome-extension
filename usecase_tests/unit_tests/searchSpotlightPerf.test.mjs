@@ -1,0 +1,723 @@
+/**
+ * @jest-environment jsdom
+ *
+ * Performance & behavioral unit tests for:
+ *  - modules/utils/searchUtils.js (compiled query plans, XSS-safe highlightText, scoreSearchMatch)
+ *  - modules/searchManager.js (idle empty-query short-circuit, WeakMap row cache + invalidation, read/write batching)
+ *  - modules/commandPalette/dataProvider.js & searchContext.js (session corpus cache + event invalidation + smart ranking)
+ *  - modules/spotlight/spotlightController.js (O(1) ArrowUp/ArrowDown selection & keyed DOM row reuse)
+ */
+
+import {
+    compileSearchQueryPlan,
+    highlightText,
+    scoreSearchMatch,
+    extractDomain,
+    matchesLowerKeywords,
+} from '../../modules/utils/searchUtils.js';
+
+// Set up Chrome API event emitter helpers before importing stateful modules
+function createChromeEvent() {
+    const listeners = new Set();
+    return {
+        addListener: (fn) => listeners.add(fn),
+        removeListener: (fn) => listeners.delete(fn),
+        emit: (...args) => {
+            for (const fn of listeners) fn(...args);
+        },
+    };
+}
+
+const tabsEvents = {
+    onCreated: createChromeEvent(),
+    onRemoved: createChromeEvent(),
+    onUpdated: createChromeEvent(),
+    onActivated: createChromeEvent(),
+    onAttached: createChromeEvent(),
+    onDetached: createChromeEvent(),
+    onMoved: createChromeEvent(),
+};
+
+const bookmarksEvents = {
+    onCreated: createChromeEvent(),
+    onRemoved: createChromeEvent(),
+    onChanged: createChromeEvent(),
+    onMoved: createChromeEvent(),
+    onImportEnded: createChromeEvent(),
+};
+
+const readingListEvents = {
+    onEntryAdded: createChromeEvent(),
+    onEntryRemoved: createChromeEvent(),
+    onEntryUpdated: createChromeEvent(),
+};
+
+const storageOnChanged = createChromeEvent();
+const localStore = {};
+
+let domInitialized = false;
+
+function setupMockDomAndChrome() {
+    if (!domInitialized) {
+        document.body.innerHTML = `
+            <div id="search-container">
+                <input type="text" id="search-box" value="">
+                <button id="clear-search-btn" class="hidden"></button>
+                <div id="search-history-bar" class="hidden"></div>
+                <div id="search-result-count" class="hidden"></div>
+                <button id="pin-search-window-btn" class="hidden"></button>
+            </div>
+            <div id="no-search-results" class="hidden"></div>
+            <div id="content-container">
+                <div id="tab-list"></div>
+                <div id="other-windows-list"></div>
+                <div id="reading-list-section">
+                    <button id="reading-list-toggle" aria-expanded="true"></button>
+                    <div id="reading-list"></div>
+                </div>
+                <div id="bookmark-list"></div>
+                <div id="archive-list"></div>
+                <div id="newswire-list"></div>
+            </div>
+            <div class="spotlight-shell">
+                <input type="text" id="spotlight-input" value="">
+                <div id="spotlight-history-bar" class="hidden"></div>
+                <div id="spotlight-results"></div>
+            </div>
+        `;
+        domInitialized = true;
+    } else {
+        document.getElementById('search-box').value = '';
+        document.getElementById('search-result-count').classList.add('hidden');
+        document.getElementById('no-search-results').classList.add('hidden');
+        document.getElementById('content-container').classList.remove('hidden');
+        document.getElementById('tab-list').replaceChildren();
+        document.getElementById('other-windows-list').replaceChildren();
+        document.getElementById('reading-list').replaceChildren();
+        document.getElementById('bookmark-list').replaceChildren();
+        document.getElementById('archive-list').replaceChildren();
+        document.getElementById('newswire-list').replaceChildren();
+        document.getElementById('spotlight-input').value = '';
+        document.getElementById('spotlight-results').replaceChildren();
+    }
+
+    globalThis.chrome = {
+        i18n: {
+            getMessage: (key, subs) => {
+                const dict = {
+                    cmdPaletteActionSettings: 'Open Settings',
+                    cmdPaletteActionBookmarkTools: 'Bookmark Tools',
+                    cmdPaletteActionSmartGroup: 'Smart Auto-Grouping',
+                    cmdPaletteGroupActions: 'Actions',
+                    cmdPaletteGroupTabs: 'Tabs',
+                    cmdPaletteGroupBookmarks: 'Bookmarks',
+                    cmdPaletteGroupReadingList: 'Reading List',
+                    cmdPaletteGroupWorkspaces: 'Workspaces',
+                    cmdPaletteEmpty: 'No results',
+                };
+                if (dict[key]) return dict[key];
+                if (key === 'cmdPaletteWorkspaceTabs' && Array.isArray(subs)) {
+                    return `${subs[0]} tab(s)`;
+                }
+                return '';
+            },
+            getUILanguage: () => 'en',
+        },
+        runtime: {
+            getURL: (p) => `chrome-extension://test-ext-id/${p}`,
+            openOptionsPage: jest.fn(),
+        },
+        storage: {
+            onChanged: storageOnChanged,
+            local: {
+                get: (keys, cb) => {
+                    const res = {};
+                    const list = Array.isArray(keys) ? keys : (typeof keys === 'string' ? [keys] : Object.keys(keys || localStore));
+                    for (const k of list) {
+                        if (k in localStore) res[k] = localStore[k];
+                    }
+                    if (cb) cb(res);
+                    return Promise.resolve(res);
+                },
+                set: (items, cb) => {
+                    Object.assign(localStore, items);
+                    if (cb) cb();
+                    return Promise.resolve();
+                },
+                remove: (keys, cb) => {
+                    const list = Array.isArray(keys) ? keys : [keys];
+                    for (const k of list) delete localStore[k];
+                    if (cb) cb();
+                    return Promise.resolve();
+                },
+            },
+            sync: {
+                get: (_k, cb) => { if (cb) cb({}); return Promise.resolve({}); },
+                set: (_i, cb) => { if (cb) cb(); return Promise.resolve(); },
+            },
+            session: {
+                get: (_k, cb) => { if (cb) cb({}); return Promise.resolve({}); },
+                set: (_i, cb) => { if (cb) cb(); return Promise.resolve(); },
+                remove: (_k, cb) => { if (cb) cb(); return Promise.resolve(); },
+                onChanged: createChromeEvent(),
+            },
+        },
+        tabs: {
+            ...tabsEvents,
+            query: jest.fn(async () => []),
+            update: jest.fn(async () => ({})),
+            create: jest.fn(async (opts) => ({ id: 999, ...opts })),
+        },
+        windows: {
+            WINDOW_ID_CURRENT: -2,
+            update: jest.fn(async () => ({})),
+            getCurrent: jest.fn(async () => ({ id: 1, incognito: false })),
+            getLastFocused: jest.fn(async () => ({ id: 1, incognito: false })),
+        },
+        bookmarks: {
+            ...bookmarksEvents,
+            getTree: jest.fn((cb) => {
+                const tree = [{ id: '0', children: [{ id: '1', title: 'Bookmarks Bar', children: [] }] }];
+                if (cb) cb(tree);
+                return Promise.resolve(tree);
+            }),
+        },
+        readingList: {
+            ...readingListEvents,
+            query: jest.fn(async () => []),
+        },
+        commands: {
+            getAll: async () => [],
+        },
+    };
+}
+
+setupMockDomAndChrome();
+
+const searchManager = require('../../modules/searchManager.js');
+const tabRenderer = require('../../modules/ui/tabRenderer.js');
+const stateManager = require('../../modules/stateManager.js');
+const tagManager = require('../../modules/bookmark/tagManager.js');
+const searchContext = require('../../modules/commandPalette/searchContext.js');
+const dataProvider = require('../../modules/commandPalette/dataProvider.js');
+const spotlightController = require('../../modules/spotlight/spotlightController.js');
+
+describe('searchUtils — compiled query plans, XSS-safe highlighting, and relevance scoring', () => {
+    it('memoizes compiled query plans and returns frozen empty singleton for blank queries', () => {
+        const emptyA = compileSearchQueryPlan('');
+        const emptyB = compileSearchQueryPlan('   ');
+        expect(emptyA).toBe(emptyB);
+        expect(emptyA.isEmpty).toBe(true);
+
+        const plan1 = compileSearchQueryPlan('  GitHub   PR  gitHub ');
+        const plan2 = compileSearchQueryPlan('GitHub   PR  gitHub');
+        expect(plan1).toBe(plan2);
+        expect(plan1.uniqueKeywords).toEqual(['github', 'pr']);
+        expect(plan1.regexes).toHaveLength(2);
+        expect(plan1.combinedRegex).toBeInstanceOf(RegExp);
+    });
+
+    it('highlights single, multi, and overlapping keywords while escaping all XSS payloads', () => {
+        const maliciousTitle = '<img src=x onerror="alert(\'XSS\')"> & <script>evil()</script>';
+        const plan = compileSearchQueryPlan('onerror <script>');
+        const html = highlightText(maliciousTitle, plan, 'title');
+
+        expect(html).not.toContain('<img');
+        expect(html).not.toContain('<script>');
+        expect(html).toContain('&lt;img src=x ');
+        expect(html).toContain('<mark class="title-match">onerror</mark>');
+        expect(html).toContain('<mark class="title-match">&lt;script&gt;</mark>');
+        expect(html).toContain('&quot;alert(&#039;XSS&#039;)&quot;');
+
+        // Overlapping multi-keyword merge parity ('ab' + 'bc' -> '<mark>abc</mark>')
+        const overlapPlan = compileSearchQueryPlan('ab bc');
+        expect(highlightText('xabcy', overlapPlan, 'title')).toBe('x<mark class="title-match">abc</mark>y');
+
+        // Single-keyword URL match class
+        expect(highlightText('sub.github.com', compileSearchQueryPlan('github'), 'url'))
+            .toBe('sub.<mark class="url-match">github</mark>.com');
+    });
+
+    it('enforces strict relevance tier hierarchy in scoreSearchMatch', () => {
+        const q = 'git';
+        const exactTitle = scoreSearchMatch(q, { title: 'git', url: 'https://other.org/x' });
+        const titlePrefix = scoreSearchMatch(q, { title: 'github dashboard', url: 'https://other.org/x' });
+        const wordBoundary = scoreSearchMatch(q, { title: 'awesome-git-tools', url: 'https://other.org/x' });
+        const titleSubstring = scoreSearchMatch(q, { title: 'legitimate guide', url: 'https://other.org/x' });
+        const hostPrefix = scoreSearchMatch(q, { title: 'dashboard', url: 'https://github.com/pulls' });
+        const urlSubstring = scoreSearchMatch(q, { title: 'dashboard', url: 'https://example.com/my-git-repo' });
+        const nonMatch = scoreSearchMatch(q, { title: 'calendar', url: 'https://example.com/events' });
+
+        expect(exactTitle).toBeGreaterThan(titlePrefix);
+        expect(titlePrefix).toBeGreaterThan(wordBoundary);
+        expect(wordBoundary).toBeGreaterThan(titleSubstring);
+        expect(titleSubstring).toBeGreaterThan(hostPrefix);
+        expect(hostPrefix).toBeGreaterThan(urlSubstring);
+        expect(urlSubstring).toBeGreaterThan(0);
+        expect(nonMatch).toBe(0);
+
+        // Multi-word non-adjacent AND matching + active tab boost
+        const multiWordInactive = scoreSearchMatch('github pr', {
+            title: 'GitHub · Fix #42 PR review',
+            url: 'https://github.com/org/repo/pull/42',
+            active: false,
+        });
+        const multiWordActive = scoreSearchMatch('github pr', {
+            title: 'GitHub · Fix #42 PR review',
+            url: 'https://github.com/org/repo/pull/42',
+            active: true,
+            inOriginWindow: true,
+        });
+        expect(multiWordInactive).toBeGreaterThan(0);
+        expect(multiWordActive).toBeGreaterThan(multiWordInactive);
+        expect(scoreSearchMatch('github missingtoken', {
+            title: 'GitHub · Fix #42 PR review',
+            url: 'https://github.com/org/repo/pull/42',
+        })).toBe(0);
+    });
+
+    it('memoizes extractDomain and matchesLowerKeywords accurately', () => {
+        expect(extractDomain('https://docs.github.com:8443/en/rest')).toBe('docs.github.com');
+        expect(extractDomain('https://docs.github.com:8443/en/rest')).toBe('docs.github.com');
+        expect(matchesLowerKeywords('hello world', ['world'])).toBe(true);
+        expect(matchesLowerKeywords('hello world', ['mars', 'venus'])).toBe(false);
+    });
+});
+
+describe('searchManager — idle short-circuit, WeakMap metadata cache invalidation, and batched writes', () => {
+    beforeEach(() => {
+        setupMockDomAndChrome();
+        tabRenderer.resetTabListeners();
+    });
+
+    it('short-circuits idle empty-query handleSearch() in O(1) without touching DOM rows', async () => {
+        const tabs = [
+            { id: 101, windowId: 1, groupId: -1, title: 'Alpha Docs', url: 'https://alpha.example.com', active: true },
+            { id: 102, windowId: 1, groupId: -1, title: 'Beta Console', url: 'https://beta.example.com', active: false },
+        ];
+        tabRenderer.renderTabsAndGroups(tabs, [], { onAddToGroupClick: () => {} });
+
+        const tabEl = document.querySelector('.tab-item[data-tab-id="101"]');
+        expect(tabEl).not.toBeNull();
+
+        let searchEvents = 0;
+        const onUpdated = () => { searchEvents++; };
+        document.addEventListener('searchResultUpdated', onUpdated);
+
+        try {
+            // Search box is empty and search was never active -> short-circuit before touching any row!
+            for (let i = 0; i < 15; i++) {
+                await searchManager.handleSearch();
+            }
+            expect(searchManager.getCachedRowMeta(tabEl)).toBeUndefined();
+            expect(searchEvents).toBe(0);
+
+            // If UI was left in a dirty/loading state (#search-result-count visible), empty handleSearch resets it
+            const countEl = document.getElementById('search-result-count');
+            countEl.classList.remove('hidden');
+            await searchManager.handleSearch();
+            expect(searchEvents).toBe(1);
+        } finally {
+            document.removeEventListener('searchResultUpdated', onUpdated);
+        }
+    });
+
+    it('caches row metadata in WeakMap, skips writes on unhighlighted rows, and auto-invalidates on title/url changes', async () => {
+        const tabs = [
+            { id: 201, windowId: 1, groupId: -1, title: 'Alpha Specification', url: 'https://alpha-docs.dev/spec', active: true },
+            { id: 202, windowId: 1, groupId: -1, title: 'Unrelated Music & Audio', url: 'https://music.example.org/play', active: false },
+        ];
+        tabRenderer.renderTabsAndGroups(tabs, [], { onAddToGroupClick: () => {} });
+
+        const archiveList = document.getElementById('archive-list');
+        const archItem = document.createElement('div');
+        archItem.className = 'archive-item';
+        archItem.dataset.title = 'Archived Alpha Note';
+        archItem.dataset.url = 'https://notes.alpha.org/1';
+        archItem.innerHTML = '<div class="archive-item-content"><span class="archive-item-title">Archived Alpha Note</span></div>';
+        archiveList.appendChild(archItem);
+
+        const tab1El = document.querySelector('.tab-item[data-tab-id="201"]');
+        const tab2El = document.querySelector('.tab-item[data-tab-id="202"]');
+        const tab2TitleEl = tab2El.querySelector('.tab-title');
+
+        // Spy on textContent/innerHTML setter of the non-matching tab's title element
+        let tab2TitleMutations = 0;
+        const origInnerDesc = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+        const origTextDesc = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent');
+        Object.defineProperty(tab2TitleEl, 'innerHTML', {
+            get() { return origInnerDesc.get.call(this); },
+            set(v) { tab2TitleMutations++; origInnerDesc.set.call(this, v); },
+            configurable: true,
+        });
+        Object.defineProperty(tab2TitleEl, 'textContent', {
+            get() { return origTextDesc.get.call(this); },
+            set(v) { tab2TitleMutations++; origTextDesc.set.call(this, v); },
+            configurable: true,
+        });
+
+        const searchBox = document.getElementById('search-box');
+        searchBox.value = 'Alpha';
+
+        const lastPayload = { detail: null };
+        const onResult = (e) => { lastPayload.detail = e.detail; };
+        document.addEventListener('searchResultUpdated', onResult);
+
+        try {
+            await searchManager.handleSearch();
+
+            // Tab 1 & Archive item matched; Tab 2 hidden with ZERO title innerHTML/textContent mutations
+            expect(tab1El.classList.contains('hidden')).toBe(false);
+            expect(tab2El.classList.contains('hidden')).toBe(true);
+            expect(tab2TitleMutations).toBe(0);
+            expect(tab1El.querySelector('mark.title-match')?.textContent).toBe('Alpha');
+            expect(archItem.querySelector('mark.title-match')?.textContent).toBe('Alpha');
+            expect(lastPayload.detail).toEqual({
+                tabCount: 2, // 1 tab + 1 archive item
+                bookmarkCount: 0,
+                pinCandidateTabIds: [201],
+            });
+
+            // Verify WeakMap cached normalized metadata
+            const meta1 = searchManager.getCachedRowMeta(tab1El);
+            expect(meta1.lowerTitle).toBe('alpha specification');
+            expect(meta1.lowerDomain).toBe('alpha-docs.dev');
+
+            // Mutate Tab 1 title & URL + Archive item dataset, re-render tabs, and verify automatic invalidation!
+            tabs[0].title = 'Delta Release Portal';
+            tabs[0].url = 'https://portal.delta-cloud.io/v2';
+            tabRenderer.renderTabsAndGroups(tabs, [], { onAddToGroupClick: () => {} });
+
+            archItem.dataset.title = 'Updated Zeta Memo';
+            archItem.dataset.url = 'https://zeta-vault.net/memo';
+            archItem.querySelector('.archive-item-title').textContent = 'Updated Zeta Memo';
+            delete archItem.querySelector('.archive-item-title').dataset.originalText;
+
+            // Searching 'Alpha' now yields 0 matches because both rows invalidated their stale metadata
+            await searchManager.handleSearch();
+            expect(tab1El.classList.contains('hidden')).toBe(true);
+            expect(archItem.classList.contains('hidden')).toBe(true);
+            expect(searchManager.getCachedRowMeta(tab1El).lowerTitle).toBe('delta release portal');
+            expect(searchManager.getCachedRowMeta(tab1El).lowerDomain).toBe('portal.delta-cloud.io');
+
+            // Searching by new URL domain 'delta-cloud' matches Tab 1 via domain badge
+            searchBox.value = 'delta-cloud';
+            await searchManager.handleSearch();
+            expect(tab1El.classList.contains('hidden')).toBe(false);
+            expect(tab1El.querySelector('.matched-domain mark.url-match')?.textContent).toBe('delta-cloud');
+
+            // Clearing search restores everything and subsequent empty handleSearch short-circuits
+            searchBox.value = '';
+            await searchManager.handleSearch();
+            expect(tab1El.classList.contains('hidden')).toBe(false);
+            expect(tab2El.classList.contains('hidden')).toBe(false);
+            expect(tab1El.querySelector('.matched-domain')).toBeNull();
+            expect(tab1El.querySelector('mark')).toBeNull();
+            expect(tab2TitleMutations).toBe(0);
+        } finally {
+            document.removeEventListener('searchResultUpdated', onResult);
+        }
+    });
+
+    it('preserves search exemption exports and handles tag: scoping + search-reveal cleanup accurately', async () => {
+        const tabs = [
+            { id: 301, windowId: 1, groupId: -1, title: 'React Docs', url: 'https://react.dev', active: true },
+            { id: 302, windowId: 1, groupId: -1, title: 'Followup Blank', url: 'https://unrelated.org', active: false },
+        ];
+        tabRenderer.renderTabsAndGroups(tabs, [], { onAddToGroupClick: () => {} });
+
+        const archiveList = document.getElementById('archive-list');
+        archiveList.classList.add('collapsed');
+        const archItem = document.createElement('div');
+        archItem.className = 'archive-item';
+        archItem.dataset.title = 'React Archive';
+        archItem.dataset.url = 'https://react.dev/archive';
+        archItem.innerHTML = '<div class="archive-item-content"><span class="archive-item-title">React Archive</span></div>';
+        archiveList.appendChild(archItem);
+
+        const tree = [{
+            id: '0',
+            children: [{
+                id: '1',
+                title: 'Bookmarks Bar',
+                children: [
+                    { id: 'bm-work', parentId: '1', title: 'Work Spec', url: 'https://work.example.com' },
+                    { id: 'bm-fun', parentId: '1', title: 'Fun Video', url: 'https://fun.example.com' },
+                ],
+            }],
+        }];
+        chrome.bookmarks.getTree = jest.fn((cb) => { if (cb) cb(tree); return Promise.resolve(tree); });
+        localStore.tags = { tw: { id: 'tw', name: 'Work', color: 'red', createdAt: 1 } };
+        localStore.bookmarkTags = { 'bm-work': ['tw'] };
+        await stateManager.buildBookmarkCache();
+        await tagManager.initTags();
+
+        const searchBox = document.getElementById('search-box');
+        searchBox.value = 'react';
+        searchManager.notifyTabCreatedDuringSearch(302);
+        expect([...searchManager.getSearchExemptTabIds()]).toEqual([302]);
+
+        await searchManager.handleSearch();
+        const tab1El = document.querySelector('.tab-item[data-tab-id="301"]');
+        const tab2El = document.querySelector('.tab-item[data-tab-id="302"]');
+        expect(tab1El.classList.contains('hidden')).toBe(false);
+        expect(tab2El.classList.contains('hidden')).toBe(false); // exempted!
+        expect(archiveList.classList.contains('search-reveal')).toBe(true);
+
+        searchManager.notifyTabRemoved(302);
+        expect(searchManager.getSearchExemptTabIds().has(302)).toBe(false);
+
+        // Switch to tag:Work query -> hides tabs & archive, clears search-reveal, renders only bm-work
+        searchBox.value = 'tag:Work';
+        await searchManager.handleSearch();
+        expect(tab1El.classList.contains('hidden')).toBe(true);
+        expect(archItem.classList.contains('hidden')).toBe(true);
+        expect(archiveList.classList.contains('search-reveal')).toBe(false);
+        expect(document.querySelectorAll('#bookmark-list .bookmark-item')).toHaveLength(1);
+        expect(document.querySelector('#bookmark-list .bookmark-item')?.dataset.bookmarkId).toBe('bm-work');
+
+        // Clear search -> fires refreshBookmarksRequired and restores tabs/archive visibility
+        let refreshDispatched = false;
+        const onRefresh = () => { refreshDispatched = true; };
+        document.addEventListener('refreshBookmarksRequired', onRefresh);
+        try {
+            searchBox.value = '';
+            await searchManager.handleSearch();
+            expect(refreshDispatched).toBe(true);
+            expect(tab1El.classList.contains('hidden')).toBe(false);
+            expect(archItem.classList.contains('hidden')).toBe(false);
+        } finally {
+            document.removeEventListener('refreshBookmarksRequired', onRefresh);
+        }
+    });
+
+    it('prunes non-matching sibling bookmarks inside folders even when every top-level folder has a match', async () => {
+        const tree = [{
+            id: '0',
+            children: [{
+                id: '1',
+                title: 'Bookmarks Bar',
+                children: [
+                    {
+                        id: 'f1',
+                        parentId: '1',
+                        title: 'Folder One',
+                        children: [
+                            { id: 'b1-hit', parentId: 'f1', title: 'GitHub Repo One', url: 'https://github.com/one' },
+                            { id: 'b1-miss', parentId: 'f1', title: 'Cooking Recipe', url: 'https://food.example.com/1' },
+                        ],
+                    },
+                    {
+                        id: 'f2',
+                        parentId: '1',
+                        title: 'Folder Two',
+                        children: [
+                            { id: 'b2-hit', parentId: 'f2', title: 'GitHub Repo Two', url: 'https://github.com/two' },
+                            { id: 'b2-miss', parentId: 'f2', title: 'Travel Diary', url: 'https://travel.example.com/2' },
+                        ],
+                    },
+                ],
+            }],
+        }];
+        chrome.bookmarks.getTree = jest.fn((cb) => { if (cb) cb(tree); return Promise.resolve(tree); });
+        await stateManager.buildBookmarkCache();
+
+        const searchBox = document.getElementById('search-box');
+        searchBox.value = 'github';
+        await searchManager.handleSearch();
+
+        const renderedBookmarkIds = [...document.querySelectorAll('#bookmark-list .bookmark-item')]
+            .map((el) => el.dataset.bookmarkId);
+        expect(renderedBookmarkIds).toEqual(['b1-hit', 'b2-hit']);
+    });
+});
+
+describe('Spotlight dataProvider — session corpus caching, invalidation, and smart ranking', () => {
+    beforeEach(async () => {
+        setupMockDomAndChrome();
+        searchContext.setOriginWindowId(10);
+
+        chrome.tabs.query = jest.fn(async () => [
+            { id: 1, windowId: 20, title: 'Legacy Git Mirror', url: 'https://mirror.example.com/git', active: false, lastAccessed: 1000 },
+            { id: 2, windowId: 10, title: 'GitHub Pull Requests', url: 'https://github.com/pulls', active: true, lastAccessed: Date.now() },
+            { id: 3, windowId: 10, title: 'Spotlight Self', url: 'chrome-extension://test-ext-id/spotlight.html', active: false },
+        ]);
+
+        chrome.readingList.query = jest.fn(async () => [
+            { title: 'Git Internals Deep Dive', url: 'https://git-scm.com/book', hasBeenRead: false },
+        ]);
+
+        const tree = [{
+            id: '0',
+            children: [{
+                id: '1',
+                title: 'Bookmarks Bar',
+                children: [
+                    { id: 'b1', parentId: '1', title: 'Random Blog about legit tips', url: 'https://blog.example.com/post' },
+                    { id: 'b2', parentId: '1', title: 'GitHub', url: 'https://github.com' },
+                    { id: 'b3', parentId: '1', title: 'Tagged Dev Reference', url: 'https://devdocs.io/javascript' },
+                ],
+            }],
+        }];
+        chrome.bookmarks.getTree = jest.fn((cb) => {
+            if (cb) cb(tree);
+            return Promise.resolve(tree);
+        });
+        localStore.tags = { t1: { id: 't1', name: 'Dev', color: 'blue', createdAt: 1 } };
+        localStore.bookmarkTags = { b3: ['t1'] };
+
+        await stateManager.buildBookmarkCache();
+        await tagManager.initTags();
+        dataProvider.invalidateSpotlightCorpus('all');
+    });
+
+    it('caches candidate corpus across consecutive keystrokes with zero redundant Chrome IPC and ranks intelligently', async () => {
+        const queries = ['', 'g', 'gi', 'git', 'gith', 'githu', 'github'];
+        let lastGroups = [];
+        for (const q of queries) {
+            lastGroups = await dataProvider.searchAll(q);
+        }
+
+        // Across 7 consecutive keystrokes, Chrome IPC was invoked ONLY ONCE!
+        expect(chrome.tabs.query).toHaveBeenCalledTimes(1);
+        expect(chrome.readingList.query).toHaveBeenCalledTimes(1);
+
+        // Verify pre-normalized fields on session corpus snapshot
+        const snap = dataProvider.getSpotlightCorpusSnapshot();
+        expect(snap.tabs).toHaveLength(2); // self spotlight.html excluded
+        expect(snap.tabs[1]._lowerTitle).toBe('github pull requests');
+        expect(snap.tabs[1]._domain).toBe('github.com');
+        expect(snap.bookmarks).toHaveLength(3);
+        const b3Entry = snap.bookmarks.find((b) => b.id === 'b3');
+        expect(b3Entry._tags).toEqual(['dev']);
+
+        // Smart ranking check on 'git':
+        // In bookmarks, exact/prefix 'GitHub' (b2) must rank ahead of mid-word substring 'legit' (b1)!
+        const gitGroups = await dataProvider.searchAll('git');
+        const bmGroup = gitGroups.find((g) => g.type === 'bookmark');
+        expect(bmGroup.items[0].id).toBe('bookmark-b2');
+        expect(bmGroup.items[1].id).toBe('bookmark-b1');
+
+        // In tabs, active origin-window prefix match 'GitHub Pull Requests' (tab-2) ranks ahead of 'Legacy Git Mirror' (tab-1)
+        const tabGroup = gitGroups.find((g) => g.type === 'tab');
+        expect(tabGroup.items[0].id).toBe('tab-2');
+        expect(tabGroup.items[1].id).toBe('tab-1');
+
+        // Verify 'github' still matched tab-2 & bookmark-b2
+        expect(lastGroups.some((g) => g.type === 'tab')).toBe(true);
+        expect(lastGroups.some((g) => g.type === 'bookmark')).toBe(true);
+
+        // Verify tag:dev scoping uses indexed bookmarks without triggering extra tab/readingList IPC
+        const tagGroups = await dataProvider.searchAll('tag:dev');
+        expect(tagGroups).toHaveLength(1);
+        expect(tagGroups[0].type).toBe('bookmark');
+        expect(tagGroups[0].items.map((i) => i.id)).toEqual(['bookmark-b3']);
+        expect(chrome.tabs.query).toHaveBeenCalledTimes(1);
+    });
+
+    it('selectively invalidates only the affected corpus slice on Chrome events', async () => {
+        await dataProvider.searchAll('git');
+        expect(chrome.tabs.query).toHaveBeenCalledTimes(1);
+        expect(chrome.readingList.query).toHaveBeenCalledTimes(1);
+
+        // Simulate Chrome tab update event -> invalidates ONLY tabs corpus, NOT readingList
+        tabsEvents.onUpdated.emit(2, { title: 'Updated Tab' }, {});
+
+        await dataProvider.searchAll('git');
+        expect(chrome.tabs.query).toHaveBeenCalledTimes(2);
+        expect(chrome.readingList.query).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('spotlightController — O(1) keyboard selection movement and keyed row reuse', () => {
+    beforeEach(async () => {
+        setupMockDomAndChrome();
+        chrome.tabs.query = jest.fn(async () =>
+            Array.from({ length: 8 }, (_, i) => ({
+                id: 500 + i,
+                windowId: 1,
+                title: `Project Tab ${i}`,
+                url: `https://project.dev/tab/${i}`,
+                favIconUrl: 'https://project.dev/favicon.ico',
+                active: i === 0,
+            }))
+        );
+        await spotlightController.initSpotlight();
+    });
+
+    it('updates ONLY outgoing and incoming active rows in O(1) on ArrowDown/ArrowUp and reuses DOM row elements across refreshes', async () => {
+        const resultsEl = document.getElementById('spotlight-results');
+        const inputEl = document.getElementById('spotlight-input');
+        const rows = Array.from(resultsEl.querySelectorAll('.cmd-palette-row'));
+        expect(rows.length).toBeGreaterThanOrEqual(8);
+
+        expect(rows[0].classList.contains('active')).toBe(true);
+        expect(rows[0].getAttribute('aria-selected')).toBe('true');
+
+        // Attach mutation counters to every row's setAttribute to prove O(1) touches (only 2 rows mutated!)
+        let totalSetAttrCalls = 0;
+        const origSetAttribute = Element.prototype.setAttribute;
+        const setAttrSpy = jest.spyOn(Element.prototype, 'setAttribute').mockImplementation(function (name, val) {
+            if (this.classList && this.classList.contains('cmd-palette-row')) {
+                totalSetAttrCalls++;
+            }
+            return origSetAttribute.call(this, name, val);
+        });
+
+        try {
+            // ArrowDown: 0 -> 1 (must touch ONLY row 0 and row 1 = 2 setAttribute('aria-selected') calls!)
+            inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+            expect(rows[0].classList.contains('active')).toBe(false);
+            expect(rows[1].classList.contains('active')).toBe(true);
+            expect(inputEl.getAttribute('aria-activedescendant')).toBe('spotlight-row-1');
+            expect(totalSetAttrCalls).toBe(2);
+
+            // ArrowUp: 1 -> 0 (again ONLY 2 row setAttribute calls)
+            totalSetAttrCalls = 0;
+            inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+            expect(rows[0].classList.contains('active')).toBe(true);
+            expect(rows[1].classList.contains('active')).toBe(false);
+            expect(totalSetAttrCalls).toBe(2);
+
+            // ArrowUp at top boundary (0 -> 0): true O(1) no-op (0 calls!)
+            totalSetAttrCalls = 0;
+            inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+            expect(totalSetAttrCalls).toBe(0);
+        } finally {
+            setAttrSpy.mockRestore();
+        }
+
+        // Verify keyed DOM element & favicon <img> identity preservation across query filter refresh
+        const projectTabRowBefore = rows.find((r) => r.textContent.includes('Project Tab 3'));
+        const faviconImgBefore = projectTabRowBefore.querySelector('img');
+        expect(faviconImgBefore).not.toBeNull();
+
+        inputEl.value = 'Project Tab 3';
+        await spotlightController.refresh();
+
+        const projectTabRowAfter = resultsEl.querySelector('.cmd-palette-row');
+        expect(projectTabRowAfter).toBe(projectTabRowBefore);
+        expect(projectTabRowAfter.querySelector('img')).toBe(faviconImgBefore);
+    });
+
+    it('supports Ctrl+N/Ctrl+P/PageDown navigation and Alt+digit instant quick-jump execution', async () => {
+        window.close = jest.fn();
+        const inputEl = document.getElementById('spotlight-input');
+        const resultsEl = document.getElementById('spotlight-results');
+        const rows = Array.from(resultsEl.querySelectorAll('.cmd-palette-row'));
+        expect(rows.length).toBeGreaterThanOrEqual(6);
+
+        inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', ctrlKey: true, bubbles: true }));
+        expect(rows[1].classList.contains('active')).toBe(true);
+
+        inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', bubbles: true }));
+        expect(rows[6].classList.contains('active')).toBe(true);
+
+        inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, bubbles: true }));
+        expect(rows[5].classList.contains('active')).toBe(true);
+
+        // Alt+2 selects index 1 and executes its handler
+        inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: '2', altKey: true, bubbles: true }));
+        expect(rows[1].classList.contains('active')).toBe(true);
+    });
+});
