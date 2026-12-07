@@ -3,7 +3,7 @@ import * as state from '../stateManager.js';
 import * as modal from '../modalManager.js';
 import { EDIT_ICON_SVG, LINKED_TAB_ICON_SVG, EMPTY_FOLDER_ICON_SVG, PLUS_ICON_SVG, renderIcon } from '../icons.js';
 import { GROUP_COLORS } from './groupColors.js';
-import { highlightText } from '../utils/textUtils.js';
+import { findHighlightIntervals } from '../utils/searchUtils.js';
 import * as tagManager from '../bookmark/tagManager.js';
 import { createTagPicker, diffTagSelection } from '../bookmark/tagPicker.js';
 import { showBookmarkContextMenu } from './bookmarkContextMenu.js';
@@ -207,11 +207,14 @@ export function resetBookmarkListeners() {
     lastFocusedElement = null;
 }
 
+let bmReconcileGen = 0;
+
 /**
- * O(N) pointer-based child reconciler using `firstElementChild` / `nextElementSibling`.
+ * O(N) dead-first pointer-based child reconciler using `firstElementChild` / `nextElementSibling`.
  * Avoids O(N^2) live `HTMLCollection` (`container.children[i]`) indexing in jsdom/DOM,
- * batches initial empty-container population via a single `DocumentFragment`, and never
- * detaches unchanged sibling nodes (preserving scroll position, CSS hover, and keyboard focus).
+ * batches initial empty-container population via a single `DocumentFragment`, and removes
+ * stale siblings before advancing so surviving nodes are NEVER detached during search
+ * narrowing or widening (preserving scroll position, CSS hover, and keyboard focus).
  *
  * @param {HTMLElement} container
  * @param {HTMLElement[]} desiredNodes
@@ -237,13 +240,41 @@ export function reconcileChildren(container, desiredNodes) {
         return;
     }
 
-    let cursor = container.firstElementChild;
+    const gen = ++bmReconcileGen;
     for (let i = 0; i < len; i++) {
+        desiredNodes[i]._bmRkGen = gen;
+    }
+
+    let cursor = container.firstElementChild;
+    let i = 0;
+    while (i < len) {
+        while (cursor && cursor._bmRkGen !== gen) {
+            const dead = cursor;
+            cursor = cursor.nextElementSibling;
+            container.removeChild(dead);
+        }
         const desired = desiredNodes[i];
         if (cursor === desired) {
             cursor = cursor.nextElementSibling;
+            i++;
         } else {
-            container.insertBefore(desired, cursor);
+            // Count contiguous insertions needed before the current live `cursor`
+            let runEnd = i + 1;
+            while (runEnd < len && desiredNodes[runEnd] !== cursor) {
+                runEnd++;
+            }
+            if (runEnd - i >= 3) {
+                const fragment = document.createDocumentFragment();
+                for (let k = i; k < runEnd; k++) {
+                    fragment.appendChild(desiredNodes[k]);
+                }
+                container.insertBefore(fragment, cursor);
+            } else {
+                for (let k = i; k < runEnd; k++) {
+                    container.insertBefore(desiredNodes[k], cursor);
+                }
+            }
+            i = runEnd;
         }
     }
 
@@ -691,6 +722,112 @@ function getBookmarkItemTemplate(uiLang) {
     return bookmarkItemTemplate;
 }
 
+const MAX_DOM_HIGHLIGHT_MARKS = 4;
+
+function createHighlightPool() {
+    return { marks: [], texts: [], mountedCount: 0, hasOrigAttr: false };
+}
+
+function setTextNodeFast(textNode, val) {
+    if (textNode._val !== val) {
+        textNode.nodeValue = val;
+        textNode._val = val;
+    }
+}
+
+/**
+ * Renders `<mark>` highlight intervals into `containerEl` using reusable `Text` and `<mark>`
+ * DOM nodes with incremental tail grow/shrink (100% structurally XSS-safe, zero `innerHTML`).
+ */
+function renderPooledHighlight(containerEl, pool, rawText, intervals, markClass, trailingSuffix = '') {
+    const m = intervals.length > MAX_DOM_HIGHLIGHT_MARKS ? MAX_DOM_HIGHLIGHT_MARKS : intervals.length;
+    while (pool.marks.length < m) {
+        const markEl = document.createElement('mark');
+        markEl.className = markClass;
+        const markText = document.createTextNode('');
+        markText._val = '';
+        markEl.appendChild(markText);
+        markEl._text = markText;
+        pool.marks.push(markEl);
+    }
+    while (pool.texts.length < m + 1) {
+        const t = document.createTextNode('');
+        t._val = '';
+        pool.texts.push(t);
+    }
+
+    setTextNodeFast(pool.texts[0], rawText.slice(0, intervals[0].start));
+    for (let i = 0; i < m; i++) {
+        const seg = intervals[i];
+        setTextNodeFast(pool.marks[i]._text, rawText.slice(seg.start, seg.end));
+        const nextStart = (i + 1 < m) ? intervals[i + 1].start : rawText.length;
+        const tailSlice = rawText.slice(seg.end, nextStart);
+        setTextNodeFast(
+            pool.texts[i + 1],
+            (i + 1 === m && trailingSuffix) ? (tailSlice + trailingSuffix) : tailSlice
+        );
+    }
+
+    if (containerEl.firstChild !== pool.texts[0]) {
+        const frag = document.createDocumentFragment();
+        frag.appendChild(pool.texts[0]);
+        for (let i = 0; i < m; i++) {
+            frag.appendChild(pool.marks[i]);
+            frag.appendChild(pool.texts[i + 1]);
+        }
+        containerEl.replaceChildren(frag);
+        pool.mountedCount = m;
+        return;
+    }
+
+    const prevM = pool.mountedCount;
+    if (m < prevM) {
+        let toPop = (prevM - m) * 2;
+        while (toPop > 0 && containerEl.lastChild && containerEl.lastChild !== pool.texts[0]) {
+            containerEl.removeChild(containerEl.lastChild);
+            toPop--;
+        }
+        pool.mountedCount = m;
+    } else if (m > prevM) {
+        if (m - prevM === 1) {
+            containerEl.appendChild(pool.marks[prevM]);
+            containerEl.appendChild(pool.texts[prevM + 1]);
+        } else {
+            const frag = document.createDocumentFragment();
+            for (let i = prevM; i < m; i++) {
+                frag.appendChild(pool.marks[i]);
+                frag.appendChild(pool.texts[i + 1]);
+            }
+            containerEl.appendChild(frag);
+        }
+        pool.mountedCount = m;
+    }
+}
+
+function clearPooledTitleHighlight(titleEl, pool, plainText, forceWrite) {
+    if (pool.mountedCount > 0 || pool.hasOrigAttr) {
+        if (pool.texts.length > 0 && titleEl.firstChild === pool.texts[0]) {
+            while (titleEl.lastChild && titleEl.lastChild !== pool.texts[0]) {
+                titleEl.removeChild(titleEl.lastChild);
+            }
+            setTextNodeFast(pool.texts[0], plainText);
+        } else {
+            titleEl.textContent = plainText;
+        }
+        if (pool.hasOrigAttr) {
+            titleEl.removeAttribute('data-original-text');
+            pool.hasOrigAttr = false;
+        }
+        pool.mountedCount = 0;
+    } else if (forceWrite) {
+        if (pool.texts.length > 0 && titleEl.firstChild === pool.texts[0] && titleEl.lastChild === pool.texts[0]) {
+            setTextNodeFast(pool.texts[0], plainText);
+        } else {
+            titleEl.textContent = plainText;
+        }
+    }
+}
+
 function createBookmarkCacheRecord(idStr, uiLang) {
     const item = getBookmarkItemTemplate(uiLang).cloneNode(true);
     item.dataset.bookmarkId = idStr;
@@ -713,10 +850,13 @@ function createBookmarkCacheRecord(idStr, uiLang) {
         domain: '',
         faviconSrc: '',
         titleMatched: false,
+        hasUrlMatchAttr: false,
         linkedCount: 0,
         tagsSig: '',
         highlightSig: null,
         uiLang,
+        titlePool: createHighlightPool(),
+        domainPool: createHighlightPool(),
         refs: {
             icon,
             title,
@@ -779,47 +919,64 @@ function patchBookmarkRecord(record, node, highlightRegexes, highlightSig, uiLan
         }
     }
 
-    // 3. Title & Highlight
+    // 3. Title & Highlight (Zero innerHTML via reusable Text/<mark> node pool)
     if (titleChanged || highlightChanged) {
         if (highlightSig) {
-            const titleHtml = highlightText(nodeTitle, highlightRegexes, 'title');
-            refs.title.innerHTML = titleHtml;
-            refs.title.dataset.originalText = nodeTitle;
-            record.titleMatched = titleHtml.includes('<mark');
-        } else {
-            refs.title.textContent = nodeTitle;
-            if (refs.title.dataset.originalText !== undefined) {
-                delete refs.title.dataset.originalText;
+            const intervals = findHighlightIntervals(nodeTitle, highlightRegexes);
+            if (intervals) {
+                renderPooledHighlight(refs.title, record.titlePool, nodeTitle, intervals, 'title-match');
+                if (!record.titlePool.hasOrigAttr || titleChanged) {
+                    refs.title.setAttribute('data-original-text', nodeTitle);
+                    record.titlePool.hasOrigAttr = true;
+                }
+                record.titleMatched = true;
+            } else {
+                clearPooledTitleHighlight(refs.title, record.titlePool, nodeTitle, titleChanged);
+                record.titleMatched = false;
             }
+        } else {
+            clearPooledTitleHighlight(refs.title, record.titlePool, nodeTitle, titleChanged);
             record.titleMatched = false;
         }
     }
 
-    // 4. Domain match subtitle during active search
+    // 4. Domain match subtitle during active search (Zero innerHTML via reusable Text/<mark> node pool)
     if (highlightChanged || urlChanged || titleChanged) {
         if (highlightSig && record.domain && !record.titleMatched) {
-            const domainHtml = highlightText(record.domain, highlightRegexes, 'url');
-            if (domainHtml.includes('<mark')) {
+            const domainIntervals = findHighlightIntervals(record.domain, highlightRegexes);
+            if (domainIntervals) {
                 if (!refs.domainEl) {
                     const domainElement = document.createElement('div');
                     domainElement.className = 'matched-domain';
-                    refs.titleWrapper.appendChild(domainElement);
                     refs.domainEl = domainElement;
+                    record.domainPool.mountedCount = 0;
                 }
-                refs.domainEl.innerHTML = `${domainHtml}...`;
-                item.dataset.urlMatch = 'true';
-                item.dataset.matchedDomain = record.domain;
-            } else if (refs.domainEl) {
+                if (!refs.domainEl.parentNode) {
+                    refs.titleWrapper.appendChild(refs.domainEl);
+                }
+                renderPooledHighlight(refs.domainEl, record.domainPool, record.domain, domainIntervals, 'url-match', '...');
+                if (!record.hasUrlMatchAttr || urlChanged) {
+                    item.setAttribute('data-url-match', 'true');
+                    item.setAttribute('data-matched-domain', record.domain);
+                    record.hasUrlMatchAttr = true;
+                }
+            } else if (refs.domainEl && refs.domainEl.parentNode) {
                 refs.domainEl.remove();
-                refs.domainEl = null;
-                delete item.dataset.urlMatch;
-                delete item.dataset.matchedDomain;
+                record.domainPool.mountedCount = 0;
+                if (record.hasUrlMatchAttr) {
+                    item.removeAttribute('data-url-match');
+                    item.removeAttribute('data-matched-domain');
+                    record.hasUrlMatchAttr = false;
+                }
             }
-        } else if (refs.domainEl) {
+        } else if (refs.domainEl && refs.domainEl.parentNode) {
             refs.domainEl.remove();
-            refs.domainEl = null;
-            delete item.dataset.urlMatch;
-            delete item.dataset.matchedDomain;
+            record.domainPool.mountedCount = 0;
+            if (record.hasUrlMatchAttr) {
+                item.removeAttribute('data-url-match');
+                item.removeAttribute('data-matched-domain');
+                record.hasUrlMatchAttr = false;
+            }
         }
     }
 
@@ -969,6 +1126,7 @@ function createFolderCacheRecord(idStr, uiLang) {
         childCount: -1,
         highlightSig: null,
         uiLang,
+        titlePool: createHighlightPool(),
         refs: {
             icon,
             title,
@@ -994,6 +1152,7 @@ function getOrCreateFolderElement(node, isExpanded, highlightRegexes, highlightS
 
     if (record.sig !== sig) {
         const { item, content, refs } = record;
+        const titleChanged = record.title !== nodeTitle;
 
         if (record.uiLang !== uiLang) {
             const editFolderLabel = api.getMessage('editFolder');
@@ -1007,7 +1166,7 @@ function getOrCreateFolderElement(node, isExpanded, highlightRegexes, highlightS
             refs.closeBtn.title = deleteFolderLabel;
         }
 
-        if (record.title !== nodeTitle || record.childCount !== childCount) {
+        if (titleChanged || record.childCount !== childCount) {
             item.title = childCount > 0 ? `${nodeTitle} (${childCount})` : nodeTitle;
             if (childCount >= 0) {
                 item.dataset.childCount = String(childCount);
@@ -1020,16 +1179,20 @@ function getOrCreateFolderElement(node, isExpanded, highlightRegexes, highlightS
             content.style.display = isExpanded ? 'block' : 'none';
         }
 
-        if (record.title !== nodeTitle || record.highlightSig !== highlightSig) {
+        if (titleChanged || record.highlightSig !== highlightSig) {
             if (highlightSig) {
-                const titleHtml = highlightText(nodeTitle, highlightRegexes, 'title');
-                refs.title.innerHTML = titleHtml;
-                refs.title.dataset.originalText = nodeTitle;
-            } else {
-                refs.title.textContent = nodeTitle;
-                if (refs.title.dataset.originalText !== undefined) {
-                    delete refs.title.dataset.originalText;
+                const intervals = findHighlightIntervals(nodeTitle, highlightRegexes);
+                if (intervals) {
+                    renderPooledHighlight(refs.title, record.titlePool, nodeTitle, intervals, 'title-match');
+                    if (!record.titlePool.hasOrigAttr || titleChanged) {
+                        refs.title.setAttribute('data-original-text', nodeTitle);
+                        record.titlePool.hasOrigAttr = true;
+                    }
+                } else {
+                    clearPooledTitleHighlight(refs.title, record.titlePool, nodeTitle, titleChanged);
                 }
+            } else {
+                clearPooledTitleHighlight(refs.title, record.titlePool, nodeTitle, titleChanged);
             }
         }
 

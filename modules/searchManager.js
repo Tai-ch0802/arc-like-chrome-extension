@@ -461,11 +461,27 @@ function toggleClassIfNeeded(el, className, shouldHave) {
     }
 }
 
+const MAX_DOM_HIGHLIGHT_MARKS = 4;
+
+function setTextNodeFast(textNode, val) {
+    if (textNode._val !== val) {
+        textNode.nodeValue = val;
+        textNode._val = val;
+    }
+}
+
 function restoreTitleElement(titleEl, meta) {
     if (!titleEl) return;
     const orig = titleEl.getAttribute('data-original-text');
     if (orig !== null) {
-        titleEl.textContent = orig;
+        if (meta && meta.titlePool.texts.length > 0 && titleEl.firstChild === meta.titlePool.texts[0]) {
+            while (titleEl.lastChild && titleEl.lastChild !== meta.titlePool.texts[0]) {
+                titleEl.removeChild(titleEl.lastChild);
+            }
+            setTextNodeFast(meta.titlePool.texts[0], orig);
+        } else {
+            titleEl.textContent = orig;
+        }
         titleEl.removeAttribute('data-original-text');
     }
     if (meta) {
@@ -477,46 +493,70 @@ function restoreTitleElement(titleEl, meta) {
 
 /**
  * Renders `<mark>` segments into `containerEl` using reusable `Text` and `<mark>`
- * DOM nodes stored on `pool`, updating `.nodeValue` in place without invoking the
- * HTML parser (`innerHTML`) or re-allocating elements across keystrokes.
+ * DOM nodes stored on `pool`, updating `.nodeValue` in place with incremental tail
+ * grow/shrink without invoking the HTML parser (`innerHTML`) or re-allocating nodes.
  */
 function renderHighlightNodesFromPool(containerEl, pool, rawText, intervals, markClass, trailingSuffix = '') {
-    const m = intervals.length;
+    const m = intervals.length > MAX_DOM_HIGHLIGHT_MARKS ? MAX_DOM_HIGHLIGHT_MARKS : intervals.length;
     while (pool.marks.length < m) {
         const markEl = document.createElement('mark');
         markEl.className = markClass;
         const markText = document.createTextNode('');
+        markText._val = '';
         markEl.appendChild(markText);
         markEl._text = markText;
         pool.marks.push(markEl);
     }
     while (pool.texts.length < m + 1) {
-        pool.texts.push(document.createTextNode(''));
+        const t = document.createTextNode('');
+        t._val = '';
+        pool.texts.push(t);
     }
 
-    pool.texts[0].nodeValue = rawText.slice(0, intervals[0].start);
+    setTextNodeFast(pool.texts[0], rawText.slice(0, intervals[0].start));
     for (let i = 0; i < m; i++) {
         const seg = intervals[i];
-        pool.marks[i]._text.nodeValue = rawText.slice(seg.start, seg.end);
+        setTextNodeFast(pool.marks[i]._text, rawText.slice(seg.start, seg.end));
         const nextStart = (i + 1 < m) ? intervals[i + 1].start : rawText.length;
         const tailSlice = rawText.slice(seg.end, nextStart);
-        pool.texts[i + 1].nodeValue = (i + 1 === m && trailingSuffix)
-            ? (tailSlice + trailingSuffix)
-            : tailSlice;
+        setTextNodeFast(
+            pool.texts[i + 1],
+            (i + 1 === m && trailingSuffix) ? (tailSlice + trailingSuffix) : tailSlice
+        );
     }
 
-    const alreadyMounted = pool.mountedCount === m
-        && containerEl.firstChild === pool.texts[0]
-        && containerEl.childNodes.length === (2 * m + 1);
-
-    if (!alreadyMounted) {
-        const nodes = new Array(2 * m + 1);
-        nodes[0] = pool.texts[0];
+    if (containerEl.firstChild !== pool.texts[0]) {
+        const frag = document.createDocumentFragment();
+        frag.appendChild(pool.texts[0]);
         for (let i = 0; i < m; i++) {
-            nodes[2 * i + 1] = pool.marks[i];
-            nodes[2 * i + 2] = pool.texts[i + 1];
+            frag.appendChild(pool.marks[i]);
+            frag.appendChild(pool.texts[i + 1]);
         }
-        containerEl.replaceChildren(...nodes);
+        containerEl.replaceChildren(frag);
+        pool.mountedCount = m;
+        return;
+    }
+
+    const prevM = pool.mountedCount;
+    if (m < prevM) {
+        let toPop = (prevM - m) * 2;
+        while (toPop > 0 && containerEl.lastChild && containerEl.lastChild !== pool.texts[0]) {
+            containerEl.removeChild(containerEl.lastChild);
+            toPop--;
+        }
+        pool.mountedCount = m;
+    } else if (m > prevM) {
+        if (m - prevM === 1) {
+            containerEl.appendChild(pool.marks[prevM]);
+            containerEl.appendChild(pool.texts[prevM + 1]);
+        } else {
+            const frag = document.createDocumentFragment();
+            for (let i = prevM; i < m; i++) {
+                frag.appendChild(pool.marks[i]);
+                frag.appendChild(pool.texts[i + 1]);
+            }
+            containerEl.appendChild(frag);
+        }
         pool.mountedCount = m;
     }
 }
