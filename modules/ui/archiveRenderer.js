@@ -245,7 +245,8 @@ function getOrCreateArchiveItem(item, snoozed, now, resolvedLang) {
     const kindChanged = record.kind !== kind;
 
     if (kindChanged) {
-        row.className = snoozed ? 'archive-item archive-item--snoozed' : 'archive-item';
+        row.classList.add('archive-item');
+        row.classList.toggle('archive-item--snoozed', snoozed);
         row.dataset.kind = kind;
         refs.deleteBtn.dataset.action = snoozed ? 'cancel-snooze' : 'delete';
         const btnTitle = snoozed

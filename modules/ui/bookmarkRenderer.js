@@ -176,6 +176,7 @@ function getChevronSvg() {
 }
 
 export function resetBookmarkCache() {
+    bookmarkRenderGeneration++;
     bookmarkNodeCache = new Map();
     emptyMsgCache = new Map();
     bookmarkItemTemplate = null;
@@ -208,6 +209,17 @@ export function resetBookmarkListeners() {
 }
 
 let bmReconcileGen = 0;
+let bookmarkRenderGeneration = 0;
+
+/**
+ * Returns a monotonic counter incremented on every top-level `#bookmark-list` render
+ * (and cache reset) so `searchManager` can detect when an external `renderBookmarks`
+ * call overwrote the filtered bookmark tree.
+ * @returns {number}
+ */
+export function getBookmarkRenderGeneration() {
+    return bookmarkRenderGeneration;
+}
 
 /**
  * O(N) dead-first pointer-based child reconciler using `firstElementChild` / `nextElementSibling`.
@@ -768,7 +780,12 @@ function renderPooledHighlight(containerEl, pool, rawText, intervals, markClass,
         );
     }
 
-    if (containerEl.firstChild !== pool.texts[0]) {
+    const prevM = pool.mountedCount;
+    if (
+        prevM <= 0
+        || containerEl.firstChild !== pool.texts[0]
+        || containerEl.childNodes.length !== prevM * 2 + 1
+    ) {
         const frag = document.createDocumentFragment();
         frag.appendChild(pool.texts[0]);
         for (let i = 0; i < m; i++) {
@@ -780,7 +797,6 @@ function renderPooledHighlight(containerEl, pool, rawText, intervals, markClass,
         return;
     }
 
-    const prevM = pool.mountedCount;
     if (m < prevM) {
         let toPop = (prevM - m) * 2;
         while (toPop > 0 && containerEl.lastChild && containerEl.lastChild !== pool.texts[0]) {
@@ -825,6 +841,24 @@ function clearPooledTitleHighlight(titleEl, pool, plainText, forceWrite) {
         } else {
             titleEl.textContent = plainText;
         }
+    }
+}
+
+function hideBookmarkDomainBadge(item, record) {
+    const { refs } = record;
+    if (refs.domainEl) {
+        if (refs.domainEl.parentNode) {
+            refs.domainEl.remove();
+        }
+        if (refs.domainEl.firstChild) {
+            refs.domainEl.replaceChildren();
+        }
+        record.domainPool.mountedCount = 0;
+    }
+    if (record.hasUrlMatchAttr) {
+        item.removeAttribute('data-url-match');
+        item.removeAttribute('data-matched-domain');
+        record.hasUrlMatchAttr = false;
     }
 }
 
@@ -960,23 +994,11 @@ function patchBookmarkRecord(record, node, highlightRegexes, highlightSig, uiLan
                     item.setAttribute('data-matched-domain', record.domain);
                     record.hasUrlMatchAttr = true;
                 }
-            } else if (refs.domainEl && refs.domainEl.parentNode) {
-                refs.domainEl.remove();
-                record.domainPool.mountedCount = 0;
-                if (record.hasUrlMatchAttr) {
-                    item.removeAttribute('data-url-match');
-                    item.removeAttribute('data-matched-domain');
-                    record.hasUrlMatchAttr = false;
-                }
+            } else {
+                hideBookmarkDomainBadge(item, record);
             }
-        } else if (refs.domainEl && refs.domainEl.parentNode) {
-            refs.domainEl.remove();
-            record.domainPool.mountedCount = 0;
-            if (record.hasUrlMatchAttr) {
-                item.removeAttribute('data-url-match');
-                item.removeAttribute('data-matched-domain');
-                record.hasUrlMatchAttr = false;
-            }
+        } else {
+            hideBookmarkDomainBadge(item, record);
         }
     }
 
@@ -1306,6 +1328,7 @@ export function renderBookmarks(bookmarkNodes, container, parentId, refreshBookm
     const isSubfolderContent = Boolean(container.classList && container.classList.contains('folder-content'));
     const isRootRender = !isSubfolderContent && (container.id === 'bookmark-list' || String(parentId) === '1');
     if (isRootRender) {
+        bookmarkRenderGeneration++;
         currentRefreshCallback = refreshBookmarksCallback;
         currentForceExpandAll = forceExpandAll;
         currentHighlightRegexes = highlightRegexes;

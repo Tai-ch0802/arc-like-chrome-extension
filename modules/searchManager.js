@@ -83,6 +83,7 @@ let lastSourceTreeRef = null;
 let lastVisibleBookmarkIds = null;
 let lastFilteredBookmarkTree = null;
 let lastRenderedBookmarkHighlightKey = null;
+let lastFilteredRenderGen = -1;
 
 /** Scheduled `input` coalescing handles. */
 let pendingInputTimer = null;
@@ -188,7 +189,6 @@ function getTabRowMeta(item, tab, resolveOtherWindow = false) {
             titlePool: { marks: [], texts: [], mountedCount: 0 },
             domainPool: { marks: [], texts: [], mountedCount: 0 },
             isHidden: item.classList.contains('hidden'),
-            isHiddenSyncedGen: -1,
             lastHighlightKey: '',
             lastDomainHighlightKey: '',
             appliedUrlMatch: false,
@@ -272,10 +272,13 @@ function getTabRowMeta(item, tab, resolveOtherWindow = false) {
  */
 function getGroupHeaderMeta(header) {
     let meta = rowMetaCache.get(header);
-    let titleEl = meta ? meta.titleEl : null;
+    const refs = header._refs;
+    let titleEl = refs ? refs.title : (meta ? meta.titleEl : null);
     if (!titleEl) titleEl = header.querySelector('.tab-group-title');
-    let arrowEl = meta ? meta.arrowEl : null;
+    let arrowEl = refs ? refs.arrow : (meta ? meta.arrowEl : null);
     if (!arrowEl) arrowEl = header.querySelector('.tab-group-arrow');
+    let audioBadgeEl = refs ? refs.audioBadge : (meta ? meta.audioBadgeEl : null);
+    if (!audioBadgeEl) audioBadgeEl = header.querySelector('.group-audio-indicator');
 
     const rawTitle = titleEl ? (titleEl.textContent || '') : '';
     if (!meta) {
@@ -283,6 +286,7 @@ function getGroupHeaderMeta(header) {
             kind: 'group-header',
             titleEl,
             arrowEl,
+            audioBadgeEl,
             rawTitle,
             lowerTitle: rawTitle.toLowerCase(),
         };
@@ -290,6 +294,7 @@ function getGroupHeaderMeta(header) {
     } else {
         meta.titleEl = titleEl;
         meta.arrowEl = arrowEl;
+        meta.audioBadgeEl = audioBadgeEl;
         if (meta.rawTitle !== rawTitle) {
             meta.rawTitle = rawTitle;
             meta.lowerTitle = rawTitle.toLowerCase();
@@ -304,16 +309,29 @@ function getGroupHeaderMeta(header) {
  */
 function getWindowFolderMeta(folder) {
     let meta = rowMetaCache.get(folder);
+    const refs = folder._refs;
     if (!meta) {
         meta = {
             kind: 'window-folder',
-            iconEl: folder.querySelector('.window-icon'),
+            iconEl: (refs && refs.icon) || folder.querySelector('.window-icon'),
+            audioBadgeEl: (refs && refs.audioBadge) || folder.querySelector('.group-audio-indicator'),
         };
         rowMetaCache.set(folder, meta);
-    } else if (!meta.iconEl) {
-        meta.iconEl = folder.querySelector('.window-icon');
+    } else {
+        if (!meta.iconEl) {
+            meta.iconEl = (refs && refs.icon) || folder.querySelector('.window-icon');
+        }
+        if (!meta.audioBadgeEl) {
+            meta.audioBadgeEl = (refs && refs.audioBadge) || folder.querySelector('.group-audio-indicator');
+        }
     }
     return meta;
+}
+
+function hasPlayingAudioState(el) {
+    return el.dataset.hasPlaying === 'true'
+        || el.dataset.hasPlayingChild === 'true'
+        || Boolean(el._state && el._state.hasPlaying);
 }
 
 /**
@@ -358,7 +376,6 @@ function getListRowMeta(item, titleSelector, contentSelector) {
             titlePool: { marks: [], texts: [], mountedCount: 0 },
             domainPool: { marks: [], texts: [], mountedCount: 0 },
             isHidden: item.classList.contains('hidden'),
-            isHiddenSyncedGen: -1,
             lastHighlightKey: '',
             lastDomainHighlightKey: '',
         };
@@ -441,18 +458,11 @@ function getBookmarkIdMap(cache) {
 
 // --- Batched DOM Write Helpers (Zero Redundant innerHTML / textContent Mutations) ---
 
-/** Incremented whenever search enters an active session from idle so cached `meta.isHidden` syncs once. */
-let searchSessionEpoch = 0;
-
 function toggleRowHiddenFast(item, meta, shouldHide) {
-    if (meta.isHiddenSyncedGen !== searchSessionEpoch) {
-        meta.isHidden = item.classList.contains('hidden');
-        meta.isHiddenSyncedGen = searchSessionEpoch;
-    }
-    if (meta.isHidden !== shouldHide) {
+    if (item.classList.contains('hidden') !== shouldHide) {
         item.classList.toggle('hidden', shouldHide);
-        meta.isHidden = shouldHide;
     }
+    meta.isHidden = shouldHide;
 }
 
 function toggleClassIfNeeded(el, className, shouldHave) {
@@ -525,7 +535,12 @@ function renderHighlightNodesFromPool(containerEl, pool, rawText, intervals, mar
         );
     }
 
-    if (containerEl.firstChild !== pool.texts[0]) {
+    const prevM = pool.mountedCount;
+    if (
+        prevM <= 0
+        || containerEl.firstChild !== pool.texts[0]
+        || containerEl.childNodes.length !== prevM * 2 + 1
+    ) {
         const frag = document.createDocumentFragment();
         frag.appendChild(pool.texts[0]);
         for (let i = 0; i < m; i++) {
@@ -537,7 +552,6 @@ function renderHighlightNodesFromPool(containerEl, pool, rawText, intervals, mar
         return;
     }
 
-    const prevM = pool.mountedCount;
     if (m < prevM) {
         let toPop = (prevM - m) * 2;
         while (toPop > 0 && containerEl.lastChild && containerEl.lastChild !== pool.texts[0]) {
@@ -566,12 +580,19 @@ function removeDomainBadge(item, meta) {
         if (meta.domainEl.parentNode) {
             meta.domainEl.remove();
         }
+        if (meta.domainEl.firstChild) {
+            meta.domainEl.replaceChildren();
+        }
+        meta.domainPool.mountedCount = 0;
         dirtyDomainBadges.delete(meta.domainEl);
         meta.lastDomainHighlightKey = '';
     } else if (!meta) {
         const existing = item.querySelector('.matched-domain');
         if (existing) {
             existing.remove();
+            if (existing.firstChild) {
+                existing.replaceChildren();
+            }
             dirtyDomainBadges.delete(existing);
         }
     }
@@ -677,6 +698,9 @@ function clearDirtyHighlights() {
             if (badgeEl.parentNode) {
                 badgeEl.remove();
             }
+            if (badgeEl.firstChild) {
+                badgeEl.replaceChildren();
+            }
         }
         dirtyDomainBadges.clear();
     }
@@ -689,9 +713,11 @@ function applyGroupHeaderWrite(op, hasKeywords) {
 
     if (!content) return;
     const arrow = meta.arrowEl;
+    const audioBadge = meta.audioBadgeEl;
     if ((hasVisibleChildren || groupTitleMatches) && hasKeywords) {
         if (content.style.display !== 'block') content.style.display = 'block';
         if (arrow) toggleClassIfNeeded(arrow, 'is-collapsed', false);
+        if (audioBadge) toggleClassIfNeeded(audioBadge, 'hidden', true);
         if (header.getAttribute('aria-expanded') !== 'true') {
             header.setAttribute('aria-expanded', 'true');
         }
@@ -700,6 +726,10 @@ function applyGroupHeaderWrite(op, hasKeywords) {
         const desiredDisplay = isCollapsed ? 'none' : 'block';
         if (content.style.display !== desiredDisplay) content.style.display = desiredDisplay;
         if (arrow) toggleClassIfNeeded(arrow, 'is-collapsed', isCollapsed);
+        if (audioBadge) {
+            const hasPlaying = hasPlayingAudioState(header);
+            toggleClassIfNeeded(audioBadge, 'hidden', !(isCollapsed && hasPlaying));
+        }
         const desiredAria = (!isCollapsed).toString();
         if (header.getAttribute('aria-expanded') !== desiredAria) {
             header.setAttribute('aria-expanded', desiredAria);
@@ -820,7 +850,6 @@ function writeTabsAndGroupsPass(pass, plan, applyHighlights) {
  * @returns {number}
  */
 function filterTabsAndGroups(keywords) {
-    searchSessionEpoch++;
     const lowerKeywords = normalizeLowerKeywords(keywords);
     if (lowerKeywords.length > 0) {
         hasActiveDomFilter = true;
@@ -922,15 +951,21 @@ function writeOtherWindowsPass(pass, plan, applyHighlights) {
         toggleClassIfNeeded(content, 'hidden', !visible);
 
         const icon = meta.iconEl;
+        const audioBadge = meta.audioBadgeEl;
         if (windowCount > 0 && hasKeywords) {
             if (content.style.display !== 'block') content.style.display = 'block';
             if (icon) toggleClassIfNeeded(icon, 'is-collapsed', false);
+            if (audioBadge) toggleClassIfNeeded(audioBadge, 'hidden', true);
             if (folder.getAttribute('aria-expanded') !== 'true') {
                 folder.setAttribute('aria-expanded', 'true');
             }
         } else if (!hasKeywords) {
             if (content.style.display !== 'none') content.style.display = 'none';
             if (icon) toggleClassIfNeeded(icon, 'is-collapsed', true);
+            if (audioBadge) {
+                const hasPlaying = hasPlayingAudioState(folder);
+                toggleClassIfNeeded(audioBadge, 'hidden', !hasPlaying);
+            }
             if (folder.getAttribute('aria-expanded') !== 'false') {
                 folder.setAttribute('aria-expanded', 'false');
             }
@@ -1004,7 +1039,6 @@ function writeListSectionPass(pass, plan, revealMode) {
  * removes any lingering `search-reveal` class (PR #223 edge case).
  */
 function hideDynamicSections() {
-    searchSessionEpoch++;
     for (const [listId, itemClass] of [['newswire-list', 'newswire-item'], ['archive-list', 'archive-item']]) {
         const list = document.getElementById(listId);
         if (!list) continue;
@@ -1024,7 +1058,6 @@ function hideDynamicSections() {
  * newswire, and archive wholesale so only matching tagged bookmarks are shown.
  */
 function hideNonBookmarkSections() {
-    searchSessionEpoch++;
     for (const item of getTabElementsCache().values()) {
         toggleClassIfNeeded(item, 'hidden', true);
     }
@@ -1177,11 +1210,16 @@ function renderFilteredBookmarkTree(tree, visibleIds, regexes, matchCount, highl
         && setsEqual(visibleIds, lastVisibleBookmarkIds);
 
     const container = getBookmarkListContainer();
+    const currentRenderGen = typeof ui.getBookmarkRenderGeneration === 'function'
+        ? ui.getBookmarkRenderGeneration()
+        : -1;
 
-    // If the exact same bookmark node set AND highlight pattern is already rendered, skip re-rendering
+    // If the exact same bookmark node set, highlight pattern, AND render generation is already mounted, skip re-rendering
     if (
         sameVisibleSet
         && resolvedKey === lastRenderedBookmarkHighlightKey
+        && currentRenderGen !== -1
+        && currentRenderGen === lastFilteredRenderGen
         && container
         && container.childNodes.length > 0
     ) {
@@ -1204,6 +1242,9 @@ function renderFilteredBookmarkTree(tree, visibleIds, regexes, matchCount, highl
         ui.renderBookmarks(filteredTree, container, '1', () => {
             document.dispatchEvent(new CustomEvent('refreshBookmarksRequired'));
         }, { forceExpandAll: true, highlightRegexes: regexes });
+        lastFilteredRenderGen = typeof ui.getBookmarkRenderGeneration === 'function'
+            ? ui.getBookmarkRenderGeneration()
+            : -1;
     }
 
     return matchCount;
@@ -1219,6 +1260,7 @@ function runFilterBookmarks(lowerKeywords, regexes, lowerTags, thisGeneration, h
         lastVisibleBookmarkIds = null;
         lastSourceTreeRef = null;
         lastRenderedBookmarkHighlightKey = null;
+        lastFilteredRenderGen = -1;
         if (isFiltering) {
             isFiltering = false;
             document.dispatchEvent(new CustomEvent('refreshBookmarksRequired'));
@@ -1253,6 +1295,7 @@ function runFilterBookmarks(lowerKeywords, regexes, lowerTags, thisGeneration, h
         lastFilteredBookmarkTree = null;
         lastVisibleBookmarkIds = null;
         lastRenderedBookmarkHighlightKey = null;
+        lastFilteredRenderGen = -1;
         return 0;
     }
 
@@ -1286,6 +1329,7 @@ function runFilterBookmarks(lowerKeywords, regexes, lowerTags, thisGeneration, h
         lastFilteredBookmarkTree = null;
         lastVisibleBookmarkIds = null;
         lastRenderedBookmarkHighlightKey = null;
+        lastFilteredRenderGen = -1;
         return 0;
     }
 
@@ -1387,7 +1431,6 @@ async function handleSearch() {
         }
 
         // Transitioning from active search -> empty idle state:
-        searchSessionEpoch++;
         // Phase 1: Read all non-bookmark sections
         const tabsPass = computeTabsAndGroupsPass(EMPTY_ARRAY);
         const otherWinPass = computeOtherWindowsPass(EMPTY_ARRAY);
@@ -1425,7 +1468,6 @@ async function handleSearch() {
     // Non-empty query (keyword and/or tag: filter)
     const thisGen = ++bookmarkSearchGeneration;
     if (!hasActiveDomFilter) {
-        searchSessionEpoch++;
         hasActiveDomFilter = true;
     }
 
@@ -1523,18 +1565,34 @@ function refilterDynamicSections() {
     const plan = compileSearchQueryPlan(searchBox ? searchBox.value : '');
     if (plan.isEmpty) return;
 
+    let readingListCount = lastStaticCounts.readingListCount;
     let newswireCount = 0;
     let archiveCount = 0;
     if (plan.filterPanelSections) {
+        const rlPass = computeListSectionPass('reading-list', 'reading-list-item', '.reading-list-title', '.reading-list-content', false, plan.uniqueKeywords);
         const nwPass = computeListSectionPass('newswire-list', 'newswire-item', '.newswire-item__title', null, true, plan.uniqueKeywords);
         const archPass = computeListSectionPass('archive-list', 'archive-item', '.archive-item-title', '.archive-item-content', false, plan.uniqueKeywords);
+        readingListCount = writeListSectionPass(rlPass, plan, 'reading-list');
         newswireCount = writeListSectionPass(nwPass, plan, 'search-reveal');
         archiveCount = writeListSectionPass(archPass, plan, 'search-reveal');
+        lastStaticCounts.readingListCount = readingListCount;
     } else {
+        readingListCount = 0;
+        lastStaticCounts.readingListCount = 0;
+        const rl = document.getElementById('reading-list');
+        if (rl) {
+            const children = rl.children;
+            for (let i = 0; i < children.length; i++) {
+                const child = children[i];
+                if (child.classList && child.classList.contains('reading-list-item')) {
+                    toggleClassIfNeeded(child, 'hidden', true);
+                }
+            }
+        }
         hideDynamicSections();
     }
 
-    const { tabCount, otherWindowsTabCount, readingListCount, bookmarkCount, pinCandidateTabIds } = lastStaticCounts;
+    const { tabCount, otherWindowsTabCount, bookmarkCount, pinCandidateTabIds } = lastStaticCounts;
     dispatchSearchResultUpdated(
         tabCount + otherWindowsTabCount + readingListCount + newswireCount + archiveCount,
         bookmarkCount,
@@ -1595,4 +1653,4 @@ function initialize() {
     document.addEventListener('sectionContentRerendered', debouncedRefilter);
 }
 
-export { initialize, handleSearch, filterTabsAndGroups, filterBookmarks };
+export { initialize, handleSearch, filterTabsAndGroups, filterBookmarks, refilterDynamicSections };

@@ -18,6 +18,7 @@ import {
 import * as hoverSummarize from '../../modules/ui/hoverSummarizeManager.js';
 import * as hoverTooltip from '../../modules/ui/hoverTooltip.js';
 import * as state from '../../modules/stateManager.js';
+import * as searchManager from '../../modules/searchManager.js';
 
 function createNewswireDom() {
     document.body.innerHTML = `
@@ -322,6 +323,64 @@ describe('newswireRenderer high-frequency stream batching & zero-reflow fluency'
         const badUrlRow = list.querySelector('[data-event-id="jin10:bad-scheme"]');
         badUrlRow.click();
         expect(createdTabs).toHaveLength(1);
+    });
+
+    it('PR #270 #3: recycled newswire rowPool items pushed during an active search are properly hidden on refilter', async () => {
+        // Add search-box to DOM so searchManager can filter #newswire-list
+        const searchInput = document.createElement('input');
+        searchInput.id = 'search-box';
+        searchInput.value = '';
+        document.body.prepend(searchInput);
+
+        // Seed 300 initial rows so any new live event recycles tail DOM nodes from rowPool
+        const initial = [];
+        for (let i = MAX_NEWSWIRE_ROWS; i >= 1; i--) {
+            initial.push(makeNewswireEvent(i, {
+                title: i === MAX_NEWSWIRE_ROWS ? 'CPI Core Match #300' : `Routine Feed #${i}`,
+            }));
+        }
+        initialStateResponse = {
+            enabledAny: true,
+            events: initial,
+            lastSeenTs: 0,
+        };
+
+        await initNewswireSection();
+        const list = document.getElementById('newswire-list');
+        expect(list.childElementCount).toBe(MAX_NEWSWIRE_ROWS);
+
+        const tailBeforeRecycle = list.lastElementChild;
+
+        // Activate search for 'CPI' -> 299 non-matching rows (including tailBeforeRecycle) become .hidden
+        searchInput.value = 'CPI';
+        await searchManager.handleSearch();
+        expect(tailBeforeRecycle.classList.contains('hidden')).toBe(true);
+
+        // Push event #301 -> evicts tailBeforeRecycle into rowPool
+        emitRuntimeMessage({
+            type: 'newswire:events',
+            events: [makeNewswireEvent(301, { title: 'BOJ Unrelated Announcement 1' })],
+        });
+        flushNewswireLiveQueue();
+
+        // Push event #302 -> pops tailBeforeRecycle from rowPool for the new non-matching row!
+        emitRuntimeMessage({
+            type: 'newswire:events',
+            events: [makeNewswireEvent(302, { title: 'BOJ Unrelated Announcement 2' })],
+        });
+        flushNewswireLiveQueue();
+
+        // Confirm the exact recycled DOM element was reused at the top of the list
+        expect(list.firstElementChild).toBe(tailBeforeRecycle);
+
+        // Run dynamic section refilter (what sectionContentRerendered triggers)
+        searchManager.refilterDynamicSections();
+
+        // Both new non-matching rows (including recycled tailBeforeRecycle) MUST be hidden, while matching row #300 stays visible!
+        expect(list.firstElementChild.classList.contains('hidden')).toBe(true);
+        const visibleRows = [...list.querySelectorAll('.newswire-item:not(.hidden)')];
+        expect(visibleRows).toHaveLength(1);
+        expect(visibleRows[0].dataset.eventId).toBe(`tree:ev-${MAX_NEWSWIRE_ROWS}`);
     });
 });
 

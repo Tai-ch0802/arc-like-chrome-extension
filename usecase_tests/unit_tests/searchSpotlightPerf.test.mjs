@@ -196,6 +196,8 @@ setupMockDomAndChrome();
 
 const searchManager = require('../../modules/searchManager.js');
 const tabRenderer = require('../../modules/ui/tabRenderer.js');
+const otherWindowRenderer = require('../../modules/ui/otherWindowRenderer.js');
+const bookmarkRenderer = require('../../modules/ui/bookmarkRenderer.js');
 const stateManager = require('../../modules/stateManager.js');
 const tagManager = require('../../modules/bookmark/tagManager.js');
 const searchContext = require('../../modules/commandPalette/searchContext.js');
@@ -529,6 +531,216 @@ describe('searchManager — idle short-circuit, WeakMap metadata cache invalidat
         const renderedBookmarkIds = [...document.querySelectorAll('#bookmark-list .bookmark-item')]
             .map((el) => el.dataset.bookmarkId);
         expect(renderedBookmarkIds).toEqual(['b1-hit', 'b2-hit']);
+    });
+
+    it('PR #270 #1: re-applies filtered & highlighted bookmark tree after refreshBookmarks overwrites #bookmark-list with full tree', async () => {
+        const tree = [{
+            id: '0',
+            children: [{
+                id: '1',
+                title: 'Bookmarks Bar',
+                children: [
+                    { id: 'bm-foo-1', parentId: '1', title: 'Foo Guide', url: 'https://foo.example.com/1' },
+                    { id: 'bm-bar-2', parentId: '1', title: 'Bar Manual', url: 'https://bar.example.com/2' },
+                    {
+                        id: 'folder-sub',
+                        parentId: '1',
+                        title: 'Subfolder',
+                        children: [
+                            { id: 'bm-foo-3', parentId: 'folder-sub', title: 'Deep Foo Reference', url: 'https://deep.example.com/3' },
+                            { id: 'bm-baz-4', parentId: 'folder-sub', title: 'Unrelated Baz', url: 'https://baz.example.com/4' },
+                        ],
+                    },
+                ],
+            }],
+        }];
+        chrome.bookmarks.getTree = jest.fn((cb) => { if (cb) cb(tree); return Promise.resolve(tree); });
+        await stateManager.buildBookmarkCache();
+
+        const container = document.getElementById('bookmark-list');
+        const searchBox = document.getElementById('search-box');
+        searchBox.value = 'foo';
+        await searchManager.handleSearch();
+
+        // Initial active search shows only matching bookmarks with <mark> highlights
+        const getRenderedIds = () => [...container.querySelectorAll('.bookmark-item')].map((el) => el.dataset.bookmarkId);
+        expect(getRenderedIds()).toEqual(['bm-foo-1', 'bm-foo-3']);
+        expect(container.querySelectorAll('mark.title-match')).toHaveLength(2);
+
+        // Repeat handleSearch() without external renderBookmarks -> fast-path skips redundant bookmark re-render
+        const genAfterFiltered = bookmarkRenderer.getBookmarkRenderGeneration();
+        await searchManager.handleSearch();
+        expect(bookmarkRenderer.getBookmarkRenderGeneration()).toBe(genAfterFiltered);
+
+        // Simulate performBookmarkRefresh() rendering full unfiltered tree (with unchanged `tree` ref!)
+        // followed immediately by searchManager.handleSearch()
+        stateManager.addExpandedFolder('1');
+        bookmarkRenderer.renderBookmarks(tree[0].children, container, '1', () => {});
+        // Sanity check: right after unfiltered renderBookmarks, 'bm-bar-2' was mounted without highlights
+        expect(getRenderedIds()).toContain('bm-bar-2');
+
+        await searchManager.handleSearch();
+
+        // Must NOT skip: #bookmark-list must again contain ONLY matching filtered & <mark>-highlighted bookmarks!
+        expect(getRenderedIds()).toEqual(['bm-foo-1', 'bm-foo-3']);
+        expect(container.querySelector('.bookmark-item[data-bookmark-id="bm-bar-2"]')).toBeNull();
+        expect(container.querySelector('.bookmark-item[data-bookmark-id="bm-baz-4"]')).toBeNull();
+        expect(container.querySelectorAll('mark.title-match')).toHaveLength(2);
+    });
+
+    it('PR #270 #2: .matched-domain badge has zero stale <mark> or duplicated suffixes on o -> xyz -> com across bookmarks and tabs', async () => {
+        const tabs = [
+            { id: 701, windowId: 1, groupId: -1, title: 'Xyz', url: 'https://google.com/a', active: true },
+        ];
+        tabRenderer.renderTabsAndGroups(tabs, [], { onAddToGroupClick: () => {} });
+
+        const tree = [{
+            id: '0',
+            children: [{
+                id: '1',
+                title: 'Bookmarks Bar',
+                children: [
+                    { id: 'bm-google', parentId: '1', title: 'Xyz', url: 'https://google.com/a' },
+                ],
+            }],
+        }];
+        chrome.bookmarks.getTree = jest.fn((cb) => { if (cb) cb(tree); return Promise.resolve(tree); });
+        await stateManager.buildBookmarkCache();
+
+        const searchBox = document.getElementById('search-box');
+
+        // 1. 'o' -> domain match with 3 <mark> nodes
+        searchBox.value = 'o';
+        await searchManager.handleSearch();
+        expect(document.querySelector('#bookmark-list .matched-domain')?.innerHTML)
+            .toBe('g<mark class="url-match">o</mark><mark class="url-match">o</mark>gle.c<mark class="url-match">o</mark>m...');
+        expect(document.querySelector('#tab-list .matched-domain')?.innerHTML)
+            .toBe('g<mark class="url-match">o</mark><mark class="url-match">o</mark>gle.c<mark class="url-match">o</mark>m...');
+
+        // 2. 'xyz' -> title match, domain badge hidden
+        searchBox.value = 'xyz';
+        await searchManager.handleSearch();
+        expect(document.querySelector('#bookmark-list .matched-domain')).toBeNull();
+        expect(document.querySelector('#tab-list .matched-domain')).toBeNull();
+
+        // 3. 'com' -> domain match with 1 <mark> node and zero leftover children
+        searchBox.value = 'com';
+        await searchManager.handleSearch();
+        const bmDomain = document.querySelector('#bookmark-list .matched-domain');
+        const tabDomain = document.querySelector('#tab-list .matched-domain');
+        expect(bmDomain?.innerHTML).toBe('google.<mark class="url-match">com</mark>...');
+        expect(tabDomain?.innerHTML).toBe('google.<mark class="url-match">com</mark>...');
+    });
+
+    it('PR #270 #3: re-hides non-matching recycled newswire/archive rows after external className overwrites during active search', async () => {
+        const newswireList = document.getElementById('newswire-list');
+        const nwMatch = document.createElement('div');
+        nwMatch.className = 'newswire-item';
+        nwMatch.dataset.title = 'Alpha CPI Report';
+        nwMatch.dataset.source = 'tree';
+        nwMatch.innerHTML = '<span class="newswire-item__time">10:00:00</span><span class="newswire-item__source">tree</span><span class="newswire-item__title">Alpha CPI Report</span>';
+
+        const nwRecycled = document.createElement('div');
+        nwRecycled.className = 'newswire-item';
+        nwRecycled.dataset.title = 'Unrelated Oil Inventory';
+        nwRecycled.dataset.source = 'jin10';
+        nwRecycled.innerHTML = '<span class="newswire-item__time">10:00:01</span><span class="newswire-item__source">jin10</span><span class="newswire-item__title">Unrelated Oil Inventory</span>';
+        newswireList.append(nwMatch, nwRecycled);
+
+        const archiveList = document.getElementById('archive-list');
+        const archItem = document.createElement('div');
+        archItem.className = 'archive-item archive-item--snoozed';
+        archItem.dataset.title = 'Snoozed Shopping Cart';
+        archItem.dataset.url = 'https://shop.example.com/cart';
+        archItem.innerHTML = '<div class="archive-item-content"><span class="archive-item-title">Snoozed Shopping Cart</span></div>';
+        archiveList.appendChild(archItem);
+
+        const searchBox = document.getElementById('search-box');
+        searchBox.value = 'Alpha';
+        await searchManager.handleSearch();
+
+        expect(nwMatch.classList.contains('hidden')).toBe(false);
+        expect(nwRecycled.classList.contains('hidden')).toBe(true);
+        expect(archItem.classList.contains('hidden')).toBe(true);
+
+        // Simulate row recycling / kind transition stripping '.hidden' via className assignment
+        nwRecycled.className = 'newswire-item newswire-item--p0';
+        nwRecycled.dataset.title = 'Recycled Non-Matching Headline';
+        nwRecycled.querySelector('.newswire-item__title').textContent = 'Recycled Non-Matching Headline';
+
+        archItem.className = 'archive-item';
+
+        // Trigger dynamic section refilter -> toggleRowHiddenFast must inspect live classList and re-hide both!
+        searchManager.refilterDynamicSections();
+
+        expect(nwRecycled.classList.contains('hidden')).toBe(true);
+        expect(archItem.classList.contains('hidden')).toBe(true);
+        expect(nwMatch.classList.contains('hidden')).toBe(false);
+    });
+
+    it('PR #270 #8 (searchManager): restores collapsed audio indicator badges on playing tab groups and other-window folders when clearing search', async () => {
+        const tabs = [
+            {
+                id: 801,
+                windowId: 1,
+                groupId: 55,
+                title: 'Lo-Fi Radio Stream',
+                url: 'https://radio.example.com',
+                active: false,
+                audible: true,
+                mutedInfo: { muted: false },
+            },
+        ];
+        const groups = [
+            { id: 55, windowId: 1, title: 'Music', color: 'blue', collapsed: true },
+        ];
+        tabRenderer.renderTabsAndGroups(tabs, groups, { onAddToGroupClick: () => {} });
+
+        const otherWindows = [
+            {
+                id: 2,
+                type: 'normal',
+                incognito: false,
+                tabs: [
+                    {
+                        id: 901,
+                        windowId: 2,
+                        groupId: -1,
+                        title: 'Podcast Stream',
+                        url: 'https://podcast.example.com',
+                        active: true,
+                        audible: true,
+                        mutedInfo: { muted: false },
+                    },
+                ],
+            },
+        ];
+        otherWindowRenderer.renderOtherWindowsSection(otherWindows, 1, [], { currentWindowIncognito: false });
+
+        const groupHeader = document.querySelector('#tab-list .tab-group-header');
+        const groupBadge = groupHeader.querySelector('.group-audio-indicator');
+        const winFolder = document.querySelector('#other-windows-list .window-folder');
+        const winBadge = winFolder.querySelector('.group-audio-indicator');
+
+        expect(groupBadge.classList.contains('hidden')).toBe(false);
+        expect(winBadge.classList.contains('hidden')).toBe(false);
+
+        // Simulate user expanding the other-window folder before searching (which hides winBadge)
+        winFolder.click();
+        expect(winBadge.classList.contains('hidden')).toBe(true);
+
+        // Active search matches both playing tabs -> expands group & window folder, hiding collapsed badges
+        const searchBox = document.getElementById('search-box');
+        searchBox.value = 'Stream';
+        await searchManager.handleSearch();
+        expect(groupBadge.classList.contains('hidden')).toBe(true);
+        expect(winBadge.classList.contains('hidden')).toBe(true);
+
+        // Clear search -> both group (data-collapsed="true") and window folder collapse, immediately restoring audio badges!
+        searchBox.value = '';
+        await searchManager.handleSearch();
+        expect(groupBadge.classList.contains('hidden')).toBe(false);
+        expect(winBadge.classList.contains('hidden')).toBe(false);
     });
 });
 

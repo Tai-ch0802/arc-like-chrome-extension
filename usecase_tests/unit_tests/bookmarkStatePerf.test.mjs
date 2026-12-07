@@ -31,10 +31,20 @@ import {
 let localStore;
 let localSetCalls;
 let mockTree;
+let storageChangeListeners;
+let delayedSortPrefResolver;
+
+function emitStorageChanged(changes, areaName = 'local') {
+    for (const fn of storageChangeListeners) {
+        fn(changes, areaName);
+    }
+}
 
 function installChromeMock() {
     localStore = {};
     localSetCalls = [];
+    storageChangeListeners = new Set();
+    delayedSortPrefResolver = null;
     mockTree = [
         {
             id: '0',
@@ -94,14 +104,29 @@ function installChromeMock() {
         storage: {
             local: {
                 get: (keys, cb) => {
+                    const keyList = Array.isArray(keys) ? keys : (typeof keys === 'string' ? [keys] : Object.keys(keys || {}));
+                    if (delayedSortPrefResolver && keyList.includes('pref_readingListSortOrder')) {
+                        return new Promise((resolve) => {
+                            delayedSortPrefResolver = (overrideItems = {}) => {
+                                const out = { ...readKeys(localStore, keys), ...overrideItems };
+                                if (cb) cb(out);
+                                resolve(out);
+                            };
+                        });
+                    }
                     const out = readKeys(localStore, keys);
                     if (cb) cb(out);
                     return Promise.resolve(out);
                 },
                 set: (items, cb) => {
                     localSetCalls.push(JSON.parse(JSON.stringify(items)));
+                    const changes = {};
+                    for (const [k, nextVal] of Object.entries(items)) {
+                        changes[k] = { oldValue: localStore[k], newValue: nextVal };
+                    }
                     Object.assign(localStore, items);
                     if (cb) cb();
+                    emitStorageChanged(changes, 'local');
                     return Promise.resolve();
                 },
                 remove: (keys, cb) => {
@@ -121,7 +146,10 @@ function installChromeMock() {
                     return Promise.resolve();
                 },
             },
-            onChanged: { addListener: () => {} },
+            onChanged: {
+                addListener: (fn) => storageChangeListeners.add(fn),
+                removeListener: (fn) => storageChangeListeners.delete(fn),
+            },
         },
         bookmarks: {
             getTree: (cb) => {
@@ -454,6 +482,51 @@ describe('bookmarkRenderer keyed node pool, lazy folders & stale pruning', () =>
         renderBookmarks(prunedTree, container, '1', () => {});
         expect(getBookmarkNodeCacheSize()).toBe(2); // Only '1' and '101' remain
     });
+
+    test('PR #270 #2: .matched-domain clears detached <mark>/Text nodes across o -> xyz -> com transitions without duplicating text', () => {
+        const container = document.createElement('div');
+        container.id = 'bookmark-list';
+        document.body.appendChild(container);
+
+        const tree = [
+            {
+                id: '1',
+                title: 'Bookmarks Bar',
+                children: [
+                    { id: '10', title: 'Xyz', url: 'https://google.com/a' },
+                ],
+            },
+        ];
+
+        // 1. Search 'o' -> title 'Xyz' misses, URL domain 'google.com' matches 2 intervals ('oo', 'o')
+        renderBookmarks(tree, container, '1', () => {}, {
+            forceExpandAll: true,
+            highlightRegexes: [/o+/gi],
+        });
+        const bmEl = container.querySelector('.bookmark-item[data-bookmark-id="10"]');
+        expect(bmEl).not.toBeNull();
+        expect(bmEl.querySelector('.matched-domain')?.innerHTML)
+            .toBe('g<mark class="url-match">oo</mark>gle.c<mark class="url-match">o</mark>m...');
+
+        // 2. Search 'xyz' -> title 'Xyz' matches, so .matched-domain is detached & reset
+        renderBookmarks(tree, container, '1', () => {}, {
+            forceExpandAll: true,
+            highlightRegexes: [/xyz/gi],
+        });
+        expect(bmEl.querySelector('.bookmark-title')?.innerHTML).toBe('<mark class="title-match">Xyz</mark>');
+        expect(bmEl.querySelector('.matched-domain')).toBeNull();
+
+        // 3. Search 'com' -> title misses, .matched-domain re-mounts cleanly with zero stale nodes
+        renderBookmarks(tree, container, '1', () => {}, {
+            forceExpandAll: true,
+            highlightRegexes: [/com/gi],
+        });
+        const domainEl = bmEl.querySelector('.matched-domain');
+        expect(domainEl).not.toBeNull();
+        expect(domainEl.innerHTML).toBe('google.<mark class="url-match">com</mark>...');
+        expect(domainEl.textContent).toBe('google.com...');
+        expect(domainEl.querySelectorAll('mark')).toHaveLength(1);
+    });
 });
 
 describe('readingListRenderer & archiveRenderer keyed incremental rendering', () => {
@@ -624,5 +697,119 @@ describe('readingListRenderer & archiveRenderer keyed incremental rendering', ()
         expect(container.querySelector('.bookmark-item[data-bookmark-id="bm_7_40"]')).toBe(sampleEl);
         // 5 full 1,200-node keyed reconciliations + 15,000 O(1) lookups should take only a few ms (<250ms even on slow CI VMs)
         expect(elapsedMs).toBeLessThan(250);
+    });
+
+    test('PR #270 #4a: readingListRenderer reacts to external storage.onChanged for readingListSortOrder and syncs select + order', async () => {
+        document.body.innerHTML = `
+            <select id="reading-list-sort">
+                <option value="date-newest">Newest</option>
+                <option value="date-oldest">Oldest</option>
+                <option value="title">Title</option>
+            </select>
+            <div id="reading-list"></div>
+        `;
+        localStore.prefsMigratedFromSync = true;
+        const sortSelect = document.getElementById('reading-list-sort');
+        const container = document.getElementById('reading-list');
+
+        const entries = [
+            { url: 'https://z.example.com', title: 'Zulu', hasBeenRead: false, creationTime: 3000 },
+            { url: 'https://a.example.com', title: 'Alpha', hasBeenRead: false, creationTime: 2000 },
+            { url: 'https://b.example.com', title: 'Bravo', hasBeenRead: false, creationTime: 1000 },
+        ];
+
+        renderReadingList(entries, container, () => {});
+        await Promise.resolve();
+        await Promise.resolve();
+
+        const readTitles = () => [...container.querySelectorAll('.reading-list-title')].map((el) => el.textContent);
+        const zuluNode = container.querySelector('.reading-list-item[data-url="https://z.example.com"]');
+
+        // Initial default: date-newest -> Zulu (3000), Alpha (2000), Bravo (1000)
+        expect(sortSelect.value).toBe('date-newest');
+        expect(readTitles()).toEqual(['Zulu', 'Alpha', 'Bravo']);
+
+        // External storage.onChanged (e.g. Drive sync or another window updating pref_readingListSortOrder -> 'title')
+        localStore.pref_readingListSortOrder = { v: 'title', t: 100 };
+        emitStorageChanged({
+            pref_readingListSortOrder: {
+                oldValue: undefined,
+                newValue: { v: 'title', t: 100 },
+            },
+        }, 'local');
+
+        expect(sortSelect.value).toBe('title');
+        expect(readTitles()).toEqual(['Alpha', 'Bravo', 'Zulu']);
+        // Keyed DOM node reuse preserved during sort change
+        expect(container.querySelector('.reading-list-item[data-url="https://z.example.com"]')).toBe(zuluNode);
+
+        // External storage.onChanged -> 'date-oldest'
+        localStore.pref_readingListSortOrder = { v: 'date-oldest', t: 200 };
+        emitStorageChanged({
+            pref_readingListSortOrder: {
+                oldValue: { v: 'title', t: 100 },
+                newValue: { v: 'date-oldest', t: 200 },
+            },
+        }, 'local');
+
+        expect(sortSelect.value).toBe('date-oldest');
+        expect(readTitles()).toEqual(['Bravo', 'Alpha', 'Zulu']);
+
+        // Subsequent renderReadingList preserves 'date-oldest' without reverting select
+        renderReadingList(entries, container, () => {});
+        expect(sortSelect.value).toBe('date-oldest');
+        expect(readTitles()).toEqual(['Bravo', 'Alpha', 'Zulu']);
+    });
+
+    test('PR #270 #4b: user changing #reading-list-sort while initial getStorage is in flight is never clobbered by stale hydration', async () => {
+        document.body.innerHTML = `
+            <select id="reading-list-sort">
+                <option value="date-newest">Newest</option>
+                <option value="date-oldest">Oldest</option>
+                <option value="title">Title</option>
+            </select>
+            <div id="reading-list"></div>
+        `;
+        localStore.prefsMigratedFromSync = true;
+        // Intercept the initial pref_readingListSortOrder read so it stays in-flight
+        delayedSortPrefResolver = true;
+
+        const sortSelect = document.getElementById('reading-list-sort');
+        const container = document.getElementById('reading-list');
+        const entries = [
+            { url: 'https://z.example.com', title: 'Zulu', hasBeenRead: false, creationTime: 3000 },
+            { url: 'https://a.example.com', title: 'Alpha', hasBeenRead: false, creationTime: 2000 },
+            { url: 'https://b.example.com', title: 'Bravo', hasBeenRead: false, creationTime: 1000 },
+        ];
+
+        renderReadingList(entries, container, () => {});
+        // Allow ensurePrefsMigrated() check to reach the intercepted pref_readingListSortOrder get
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(typeof delayedSortPrefResolver).toBe('function');
+        const resolveStaleInitialRead = delayedSortPrefResolver;
+        delayedSortPrefResolver = null;
+
+        const readTitles = () => [...container.querySelectorAll('.reading-list-title')].map((el) => el.textContent);
+        expect(readTitles()).toEqual(['Zulu', 'Alpha', 'Bravo']);
+
+        // User changes sort order to 'title' BEFORE initial storage read finishes
+        sortSelect.value = 'title';
+        sortSelect.dispatchEvent(new Event('change', { bubbles: true }));
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(sortSelect.value).toBe('title');
+        expect(readTitles()).toEqual(['Alpha', 'Bravo', 'Zulu']);
+
+        // Now resolve the stale initial read with 'date-oldest' — must be discarded!
+        resolveStaleInitialRead({
+            pref_readingListSortOrder: { v: 'date-oldest', t: 1 },
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(sortSelect.value).toBe('title');
+        expect(readTitles()).toEqual(['Alpha', 'Bravo', 'Zulu']);
     });
 });

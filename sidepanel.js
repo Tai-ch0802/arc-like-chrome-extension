@@ -196,6 +196,8 @@ function updateTabList(options) {
 
 let bookmarkRefreshInFlight = null;
 let bookmarkRefreshQueued = false;
+let bookmarkCacheSyncInFlight = null;
+let bookmarkCacheSyncQueued = false;
 
 async function performBookmarkRefresh() {
     const tree = await api.getBookmarkTree();
@@ -205,7 +207,7 @@ async function performBookmarkRefresh() {
         // scroll position, focus, and Sortable container bindings intact.
         ui.renderBookmarks(tree[0].children, ui.bookmarkListContainer, '1', refreshBookmarks);
         // 觸發搜尋以套用當前的過濾狀態
-        search.handleSearch();
+        await search.handleSearch();
         dragDrop.initializeBookmarkSortable(refreshBookmarks, updateTabList);
     }
 }
@@ -226,6 +228,25 @@ function refreshBookmarks() {
         }
     })();
     return bookmarkRefreshInFlight;
+}
+
+function syncAndRefreshBookmarks() {
+    if (bookmarkCacheSyncInFlight) {
+        bookmarkCacheSyncQueued = true;
+        return bookmarkCacheSyncInFlight;
+    }
+    bookmarkCacheSyncInFlight = (async () => {
+        try {
+            do {
+                bookmarkCacheSyncQueued = false;
+                await state.buildBookmarkCache();
+                await refreshBookmarks();
+            } while (bookmarkCacheSyncQueued);
+        } finally {
+            bookmarkCacheSyncInFlight = null;
+        }
+    })();
+    return bookmarkCacheSyncInFlight;
 }
 
 async function refreshReadingList() {
@@ -441,9 +462,13 @@ async function initialize() {
         onWindowNamesChanged: updateTabList,
     });
 
-    // Listen for refresh request from settings
+    // Listen for refresh request from settings or filtered bookmark actions
     document.addEventListener('refreshBookmarksRequired', () => {
-        refreshBookmarks();
+        if (ui.searchBox && ui.searchBox.value.trim().length > 0) {
+            syncAndRefreshBookmarks();
+        } else {
+            refreshBookmarks();
+        }
     });
 
     // Listen for folder expansion to reinitialize Sortable for dynamically rendered content
@@ -456,7 +481,7 @@ function addEventListeners() {
     // --- 事件監聽 ---
     // Debounced functions for bookmark & cross-window background updates
     const debouncedRefreshBookmarks = debounce(refreshBookmarks, 250);
-    const debouncedBuildBookmarkCache = debounce(state.buildBookmarkCache, 250);
+    const debouncedSyncAndRefreshBookmarks = debounce(syncAndRefreshBookmarks, 250);
     const debouncedOtherWindowTabUpdate = debounce(() => {
         updateTabList({ includeOtherWindows: true });
     }, 120);
@@ -562,26 +587,22 @@ function addEventListeners() {
         updateTabList({ includeOtherWindows: true });
     });
 
-    // Bookmark events - use debounced versions as they can fire rapidly during import/batch operations
+    // Bookmark events - single debounced pipeline rebuilds bookmarkCache FIRST before refreshing
+    // and re-applying active search so search.handleSearch() never sees stale bookmarkCache data.
     chrome.bookmarks.onRemoved.addListener((id) => {
         state.removeLinksByBookmarkId(id);
-        debouncedBuildBookmarkCache(); // Rebuild cache on bookmark removal
-        debouncedRefreshBookmarks();
+        debouncedSyncAndRefreshBookmarks();
     });
 
-    chrome.bookmarks.onChanged.addListener((id) => {
-        //state.removeLinksByBookmarkId(id);
-        debouncedBuildBookmarkCache(); // Rebuild cache on bookmark change
-        debouncedRefreshBookmarks();
+    chrome.bookmarks.onChanged.addListener(() => {
+        debouncedSyncAndRefreshBookmarks();
     });
 
     chrome.bookmarks.onCreated.addListener(() => {
-        debouncedBuildBookmarkCache(); // Rebuild cache on bookmark creation
-        debouncedRefreshBookmarks();
+        debouncedSyncAndRefreshBookmarks();
     });
     chrome.bookmarks.onMoved.addListener(() => {
-        debouncedBuildBookmarkCache(); // Rebuild cache on bookmark move
-        debouncedRefreshBookmarks();
+        debouncedSyncAndRefreshBookmarks();
     });
 
     // Reading List events

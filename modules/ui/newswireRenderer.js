@@ -112,6 +112,7 @@ function recycleRow(row) {
         rowPool = [];
         rowPoolDoc = document;
     }
+    row.className = 'newswire-item';
     if (rowPool.length < MAX_ROWS) {
         rowPool.push(row);
     }
@@ -137,12 +138,12 @@ function renderRow(ev) {
     const urlText = ev.url || '';
     const isRead = ev.read === true || (eventId !== '' && pendingReadIds.delete(eventId));
 
-    let cls = 'newswire-item';
-    if (ev.importance === 0) cls += ' newswire-item--p0';
-    else if (ev.importance === 1) cls += ' newswire-item--p1';
-    if (isRead) cls += ' is-read'; // 已讀反灰(BASE-020,比照閱讀清單)
-    if (urlText) cls += ' newswire-item--link';
-    row.className = cls;
+    row.classList.add('newswire-item');
+    row.classList.remove('newswire-item--p0', 'newswire-item--p1', 'is-read', 'newswire-item--link', 'hidden');
+    if (ev.importance === 0) row.classList.add('newswire-item--p0');
+    else if (ev.importance === 1) row.classList.add('newswire-item--p1');
+    if (isRead) row.classList.add('is-read'); // 已讀反灰(BASE-020,比照閱讀清單)
+    if (urlText) row.classList.add('newswire-item--link');
 
     row.dataset.eventId = eventId;
     // 供 searchManager 過濾(BASE-017):快訊參與側欄搜尋。

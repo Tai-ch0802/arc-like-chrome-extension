@@ -134,9 +134,79 @@ let cachedEmptyState = null;
 let readingListNodeCache = new Map();
 
 /** Cached sort preference to eliminate per-render storage IPC round-trips */
+const VALID_SORT_ORDERS = new Set(['date-newest', 'date-oldest', 'title']);
+const SORT_PREF_STORAGE_KEY = prefs.prefStorageKey('readingListSortOrder');
+
 let cachedSortOrder = 'date-newest';
 let sortOrderHydrated = false;
 let sortOrderHydratingPromise = null;
+let sortOrderVersion = 0;
+let boundStorageOnChanged = null;
+let lastRenderedEntries = null;
+let lastRenderedContainer = null;
+
+function normalizeSortOrder(val) {
+    return typeof val === 'string' && VALID_SORT_ORDERS.has(val) ? val : 'date-newest';
+}
+
+function syncSortSelectValue(sortOrder) {
+    const sortSelect = document.getElementById('reading-list-sort');
+    if (sortSelect && sortSelect.value !== sortOrder) {
+        sortSelect.value = sortOrder;
+    }
+}
+
+function extractSortOrderFromStorageChanges(changes, areaName) {
+    if (!changes || typeof changes !== 'object') return null;
+    if (areaName === 'local' && SORT_PREF_STORAGE_KEY in changes) {
+        const rec = changes[SORT_PREF_STORAGE_KEY]?.newValue;
+        const raw = (rec && typeof rec === 'object' && 'v' in rec) ? rec.v : rec;
+        return normalizeSortOrder(raw);
+    }
+    if ((areaName === 'local' || areaName === 'sync') && 'readingListSortOrder' in changes) {
+        const rec = changes.readingListSortOrder?.newValue;
+        const raw = (rec && typeof rec === 'object' && 'v' in rec) ? rec.v : rec;
+        return normalizeSortOrder(raw);
+    }
+    return null;
+}
+
+function handleSortOrderStorageChanged(changes, areaName) {
+    const nextSort = extractSortOrderFromStorageChanges(changes, areaName);
+    if (nextSort === null) return;
+
+    sortOrderVersion++;
+    sortOrderHydrated = true;
+    const changed = nextSort !== cachedSortOrder;
+    cachedSortOrder = nextSort;
+    syncSortSelectValue(nextSort);
+
+    if (!changed) return;
+
+    if (
+        lastRenderedContainer
+        && lastRenderedContainer.isConnected
+        && Array.isArray(lastRenderedEntries)
+        && lastRenderedEntries.length > 0
+    ) {
+        reconcileReadingListEntries(lastRenderedEntries, lastRenderedContainer, cachedSortOrder);
+    }
+}
+
+function ensureSortOrderStorageSubscription() {
+    const onChanged = typeof chrome !== 'undefined' ? chrome?.storage?.onChanged : null;
+    if (!onChanged || typeof onChanged.addListener !== 'function') return;
+    if (boundStorageOnChanged === onChanged) return;
+    if (boundStorageOnChanged && typeof boundStorageOnChanged.removeListener === 'function') {
+        try {
+            boundStorageOnChanged.removeListener(handleSortOrderStorageChanged);
+        } catch (_err) {
+            // Ignore detached mock errors during test teardown
+        }
+    }
+    boundStorageOnChanged = onChanged;
+    onChanged.addListener(handleSortOrderStorageChanged);
+}
 
 /** @type {HTMLElement|null} Tracks focused element inside reading list */
 let lastFocusedReadingListItem = null;
@@ -162,6 +232,9 @@ export function resetReadingListCache() {
     cachedSortOrder = 'date-newest';
     sortOrderHydrated = false;
     sortOrderHydratingPromise = null;
+    sortOrderVersion++;
+    lastRenderedEntries = null;
+    lastRenderedContainer = null;
 }
 
 /**
@@ -180,11 +253,21 @@ export function resetReadingListListeners() {
         listenerAbortController.abort();
         listenerAbortController = null;
     }
+    if (boundStorageOnChanged && typeof boundStorageOnChanged.removeListener === 'function') {
+        try {
+            boundStorageOnChanged.removeListener(handleSortOrderStorageChanged);
+        } catch (_err) {
+            // Ignore detached mock errors during test teardown
+        }
+    }
+    boundStorageOnChanged = null;
     listenersInitialized = false;
     toggleInitialized = false;
     currentRefreshCallback = null;
     container = null;
     lastFocusedReadingListItem = null;
+    lastRenderedEntries = null;
+    lastRenderedContainer = null;
 }
 
 /**
@@ -289,6 +372,11 @@ function initReadingListListeners(containerElement) {
                     record.hasBeenRead = newReadState;
                     record.sig = '';
                 }
+                if (Array.isArray(lastRenderedEntries)) {
+                    lastRenderedEntries = lastRenderedEntries.map((entry) =>
+                        entry.url === url ? { ...entry, hasBeenRead: newReadState } : entry
+                    );
+                }
             } else if (action === 'delete') {
                 const confirmed = await modalManager.showConfirm({
                     title: api.getMessage('confirmDeleteReadingListItem') || 'Delete this item?',
@@ -300,6 +388,9 @@ function initReadingListListeners(containerElement) {
 
                 await readingListManager.deleteEntry(url);
                 readingListNodeCache.delete(url);
+                if (Array.isArray(lastRenderedEntries)) {
+                    lastRenderedEntries = lastRenderedEntries.filter((entry) => entry.url !== url);
+                }
 
                 item.style.transition = 'opacity 0.15s ease-out';
                 item.style.opacity = '0';
@@ -340,9 +431,17 @@ function initReadingListListeners(containerElement) {
     const sortSelect = document.getElementById('reading-list-sort');
     if (sortSelect) {
         sortSelect.addEventListener('change', async (e) => {
-            const sortOrder = e.target.value;
+            const sortOrder = normalizeSortOrder(e.target.value);
+            sortOrderVersion++;
             cachedSortOrder = sortOrder;
             sortOrderHydrated = true;
+            if (
+                lastRenderedContainer === container
+                && Array.isArray(lastRenderedEntries)
+                && lastRenderedEntries.length > 0
+            ) {
+                reconcileReadingListEntries(lastRenderedEntries, container, cachedSortOrder);
+            }
             await prefs.setPrefsFromObject({ readingListSortOrder: sortOrder });
             handleRefresh();
         }, { signal });
@@ -568,10 +667,7 @@ function getOrCreateReadingListItem(entry, isNew) {
 }
 
 function reconcileReadingListEntries(entries, containerElement, sortOrder) {
-    const sortSelect = document.getElementById('reading-list-sort');
-    if (sortSelect && sortSelect.value !== sortOrder) {
-        sortSelect.value = sortOrder;
-    }
+    syncSortSelectValue(sortOrder);
 
     const sortedEntries = sortReadingListEntries(entries, sortOrder);
     const newItemThreshold = Date.now() - (60 * 60 * 1000);
@@ -632,6 +728,39 @@ function reconcileReadingListEntries(entries, containerElement, sortOrder) {
     document.dispatchEvent(new CustomEvent('sectionContentRerendered', { detail: { section: 'readingList' } }));
 }
 
+function ensureSortOrderHydrated() {
+    if (sortOrderHydrated || sortOrderHydratingPromise) return;
+    const hydrationVersion = sortOrderVersion;
+    sortOrderHydratingPromise = prefs.getPrefsLike({ readingListSortOrder: 'date-newest' })
+        .then(result => {
+            sortOrderHydratingPromise = null;
+            if (hydrationVersion !== sortOrderVersion) {
+                sortOrderHydrated = true;
+                return;
+            }
+            sortOrderHydrated = true;
+            const persistedSort = normalizeSortOrder(result && result.readingListSortOrder);
+            if (persistedSort !== cachedSortOrder) {
+                cachedSortOrder = persistedSort;
+                syncSortSelectValue(cachedSortOrder);
+                if (
+                    lastRenderedContainer
+                    && lastRenderedContainer.isConnected
+                    && Array.isArray(lastRenderedEntries)
+                    && lastRenderedEntries.length > 0
+                ) {
+                    reconcileReadingListEntries(lastRenderedEntries, lastRenderedContainer, cachedSortOrder);
+                }
+            } else {
+                syncSortSelectValue(cachedSortOrder);
+            }
+        })
+        .catch(err => {
+            sortOrderHydratingPromise = null;
+            console.warn('Failed to load reading list sort preference:', err);
+        });
+}
+
 /**
  * Renders reading list entries into a container using keyed O(N) DOM reconciliation.
  * @param {Array} entries - Reading list entries from chrome.readingList.query()
@@ -639,6 +768,7 @@ function reconcileReadingListEntries(entries, containerElement, sortOrder) {
  * @param {Function} refreshCallback - Callback to refresh the list after changes
  */
 export function renderReadingList(entries, containerElement, refreshCallback) {
+    ensureSortOrderStorageSubscription();
     if (containerElement.id === 'reading-list' && (!listenersInitialized || container !== containerElement)) {
         initReadingListListeners(containerElement);
     }
@@ -647,15 +777,19 @@ export function renderReadingList(entries, containerElement, refreshCallback) {
     initToggleButton();
 
     currentRefreshCallback = refreshCallback;
+    lastRenderedContainer = containerElement;
+    lastRenderedEntries = Array.isArray(entries) ? entries : [];
 
     // Increment generation counter for race condition prevention
-    const thisGeneration = ++readingListSearchGeneration;
+    ++readingListSearchGeneration;
 
     if (!entries || entries.length === 0) {
         readingListNodeCache.clear();
+        syncSortSelectValue(cachedSortOrder);
         reconcileChildren(containerElement, [getReadingListEmptyState()]);
         updateClearAllReadButton(false);
         document.dispatchEvent(new CustomEvent('sectionContentRerendered', { detail: { section: 'readingList' } }));
+        ensureSortOrderHydrated();
         return;
     }
 
@@ -672,25 +806,9 @@ export function renderReadingList(entries, containerElement, refreshCallback) {
     // Reconcile immediately using cached sort preference (zero async IPC delay on warm renders!)
     reconcileReadingListEntries(entries, containerElement, cachedSortOrder);
 
-    // One-time async hydration of persisted sort preference on first render
-    if (!sortOrderHydrated && !sortOrderHydratingPromise) {
-        sortOrderHydratingPromise = prefs.getPrefsLike({ readingListSortOrder: 'date-newest' })
-            .then(result => {
-                sortOrderHydrated = true;
-                sortOrderHydratingPromise = null;
-                const persistedSort = (result && result.readingListSortOrder) || 'date-newest';
-                if (persistedSort !== cachedSortOrder) {
-                    cachedSortOrder = persistedSort;
-                    if (thisGeneration === readingListSearchGeneration) {
-                        reconcileReadingListEntries(entries, containerElement, cachedSortOrder);
-                    }
-                }
-            })
-            .catch(err => {
-                sortOrderHydratingPromise = null;
-                console.warn('Failed to load reading list sort preference:', err);
-            });
-    }
+    // One-time async hydration of persisted sort preference on first render,
+    // guarded by sortOrderVersion so user/storage updates during flight are never clobbered.
+    ensureSortOrderHydrated();
 }
 
 /**
