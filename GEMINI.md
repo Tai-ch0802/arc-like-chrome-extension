@@ -25,11 +25,12 @@ tech_stack:
   build_tools:
     - make
     - tools/telegram-bundle (可重現 esbuild+polyfill recipe，重建 GramJS bundle 供 TG2 offscreen 載入；產物 1.3M，不入 main)
+    - tools/perf-benchmark.mjs (BASE-032 可重現 JSDOM + SortableJS 熱路徑基準測試套件，支援 --json-out 與 --compare 前後加速稽核；不入發布 zip)
 
 # 關鍵檔案說明：各主要檔案的職責
 key_files:
   - file_path: sidepanel.js
-    description: "[總指揮] 應用程式進入點與總協調者。負責初始化各模組、串連瀏覽器事件監聽（特別是同步書籤與分頁關聯狀態的生命週期事件）。"
+    description: "[總指揮] 應用程式進入點與總協調者。負責初始化各模組、串連瀏覽器事件監聽（特別是同步書籤與分頁關聯狀態的生命週期事件）。BASE-032：首屏獨立 storage 讀取（sectionOrder/workspaces/tags/readingListSummary）合併為單一 Promise.all 並行批次；updateTabList 接 tabUpdateScheduler 同幀／飛行中尾隨合併與 includeOtherWindows 範圍感知（本視窗事件跳過跨視窗 IPC 與重繪），tabs.onActivated 同步呼叫 applyActiveTabFast O(1) 零延遲切換，refreshBookmarks 採飛行中合併、移除冗餘 innerHTML 清空且僅在 URL 導航或實際解除關聯分頁時觸發。"
   - file_path: modules/uiManager.js
     description: "[UI Facade] UI 模組的入口點。作為 Facade 模式，重新匯出 `modules/ui/` 下的所有子模組功能，保持對外接口一致。"
   - file_path: modules/ui/elements.js
@@ -87,23 +88,25 @@ key_files:
   - file_path: modules/newswire/newswireSyncLogic.js
     description: "[快訊] 純函式 Drive 同步邏輯（BASE-016 N3，比 rssSyncLogic 簡單：固定 4 源、無 tombstone）。per-group LWW（sources.{id}/rules/prefs 各以 updatedAt 取新，pickNewer 相等時 order-independent tiebreak）；mergeNewswireState 依 prefs.syncKeys 決定 keys 去留（關→localKeys 不動、remoteKeys=undefined 使 payload scrub 遠端 keys）；buildNewswirePayload 組 newswire-sync.json；canonicalizeNewswire（object key 排序、陣列保序）供 no-op guard。keys 整包 LWW（非 per-source，ponytail ceiling 註記）。**BASE-023:keys.tg.session 為 device-local 永不漫遊**——stripTgSession 使 LWW 跑在去 session 形上（遠端 legacy session 永不落地本機、payload 一律無 session 並 scrub 遠端殘留）;本機持有 session 期間整組 keys.tg 原樣保留（session 與生成它的 apiId/apiHash 成對,不接受遠端換組——PR #219 review）;兩台裝置同用一個 session 會被 MTProto 以 AUTH_KEY_DUPLICATED 作廢,apiId/apiHash 照常漫遊給無 session 的裝置。"
   - file_path: modules/ui/newswireRenderer.js
-    description: "[UI] sidepanel 快訊區塊 renderer（BASE-016 N1，BASE-017 強化）。初始經 newswire:getState 回填、即時事件收 SW 廣播 prepend（上限 300 列）；P0/P1 以 --danger/--info 左緣高亮；標題一律 textContent（不可信內容），並設 dataset.title/source 供 searchManager 過濾；點擊開原文前再驗 URL scheme；未讀徽章、暫停/繼續（pending 佇列補齊）、收合、newswireVisible 顯隱走 settingsBridge。BASE-017：快速清除鈕（發 newswire:clear、收 newswire:cleared 廣播清空）、固定高度內部捲動後未讀判定改 list.scrollTop（取代 sentinel IntersectionObserver）、prepend 時補償 scrollTop 避免內容跳動。"
+    description: "[UI] sidepanel 快訊區塊 renderer（BASE-016 N1，BASE-017 強化）。初始經 newswire:getState 回填、即時事件收 SW 廣播 prepend（上限 300 列）；P0/P1 以 --danger/--info 左緣高亮；標題一律 textContent（不可信內容），並設 dataset.title/source 供 searchManager 過濾；點擊開原文前再驗 URL scheme；未讀徽章、暫停/繼續（pending 佇列補齊）、收合、newswireVisible 顯隱走 settingsBridge。BASE-017：快速清除鈕（發 newswire:clear、收 newswire:cleared 廣播清空）、固定高度內部捲動後未讀判定改 list.scrollTop（取代 sentinel IntersectionObserver）、prepend 時補償 scrollTop 避免內容跳動。BASE-032：microtask 突發批次合併為單一 DocumentFragment 插入與單次 sectionContentRerendered 派發、rowPool 列節點回收池、rowsById O(1) 已讀索引、零 ICU 整數台北時間格式化，以及 scrollTop<=4px 時跳過 scrollHeight 強制同步 reflow。"
   - file_path: modules/ui/searchUI.js
     description: "[UI] 搜尋介面。負責搜尋結果計數顯示與無結果提示的 UI 更新。"
   - file_path: modules/ui/tabRenderer.js
-    description: "[UI] 分頁渲染。負責分頁與分頁群組的 DOM 結構生成與事件綁定。BASE-030 新增常駐音訊／靜音按鈕（.tab-audio-btn，依 dataset.audioState 簽章增量更新）與收合群組發聲徽章（.group-audio-indicator）。"
+    description: "[UI] 分頁渲染。負責分頁與分頁群組的 DOM 結構生成與事件綁定。BASE-030 新增常駐音訊／靜音按鈕（.tab-audio-btn，依 dataset.audioState 簽章增量更新）與收合群組發聲徽章（.group-audio-indicator）。BASE-032 升級為原型 cloneNode(true) 模板、keyed 節點快取與 _state 欄位簽章跳過、reconcileChildrenFast 雙端就地調合（消除載入中點擊吞沒與鍵盤焦點遺失）及 applyActiveTabFast 同步 O(1) 切換。"
+  - file_path: modules/ui/otherWindowRenderer.js
+    description: "[UI] 其他視窗分頁與群組渲染。負責顯示非當前視窗之一般瀏覽器視窗、釘選搜尋視窗標記與整併入口、收合發聲徽章及自訂視窗重新命名。BASE-032 改採原型 cloneNode(true) 模板、keyed 增量 DOM 調合與單一容器事件委派，保留背景更新時的展開狀態與鍵盤焦點。"
   - file_path: modules/ui/bookmarkRenderer.js
-    description: "[UI] 書籤渲染。負責書籤列表、資料夾結構以及連結分頁面板的渲染邏輯。"
+    description: "[UI] 書籤渲染。負責書籤列表、資料夾結構以及連結分頁面板的渲染邏輯。BASE-032 建立 keyed 節點池（cloneNode 模板＋render signature 跳過）、死節點優先與連續區段 DocumentFragment 批次之 reconcileChildren、零 innerHTML 之增量伸縮 Text/<mark> 反白節點池、收合資料夾延遲子樹渲染與頂層陳舊快取修剪。"
   - file_path: modules/modalManager.js
     description: "[互動] 提供客製化的 `showPrompt` 和 `showConfirm` 函式，用以取代原生對話框，提升使用者體驗。BASE-022 P2 新增 showGroupPickerDialog：既有群組單選 + 新群組名稱/色票二擇一（互斥自動清除），供路由規則建立流程使用。BASE-024 P3 新增 showSnoozeDialog：四固定時段按鈕（label＋Intl 解算時刻），供稍後再看流程。"
   - file_path: modules/apiManager.js
     description: "[通訊] Chrome API 的封裝層。統一管理所有對 `chrome.*` API 的呼叫（包含書籤搜尋），方便維護與測試。ISSUE-257 起：分頁群組 wrapper 為 best-effort（失敗回 null、Dia 的 No window 或非 Chrome 連續失敗記 tabGroupsUnsupported 旗標、旗標存在時 addTabToNewGroup 短路）、能力旗標 API（isTabGroupingAvailable / isSidePanelUnavailable / resetCapabilityFlagsIfBrowserChanged，跨 context 以 storage.onChanged 失效快取）、readingList wrapper 在 API 缺席時退化為空。"
   - file_path: modules/stateManager.js
-    description: "[狀態] UI 狀態管理員。集中管理如『書籤資料夾是否展開』等非同步 UI 狀態，以及『書籤-分頁』的持久化關聯狀態。"
+    description: "[狀態] UI 狀態管理員。集中管理如『書籤資料夾是否展開』等非同步 UI 狀態，以及『書籤-分頁』的持久化關聯狀態。BASE-032 建立同步 O(1) 雙向關聯索引（bookmarkId <-> Set<tabId/bookmarkId>）與正規化 URL -> Set<bookmarkId> 索引，無實際變更時短路 chrome.storage 寫入並回傳布林值；記憶體 bookmarkCache 預先附加不可列舉之 _lowerTitle/_lowerUrl/_domain（維持持久化 schema 不變）。"
   - file_path: modules/dragDropManager.js
-    description: "[功能] 拖曳排序模組。封裝 SortableJS 的所有邏輯，處理分頁與書籤的拖曳事件，並在拖曳分頁成為書籤時建立關聯。"
+    description: "[功能] 拖曳排序模組。封裝 SortableJS 的所有邏輯，處理分頁與書籤的拖曳事件，並在拖曳分頁成為書籤時建立關聯。BASE-032 改為以 Map<HTMLElement, Sortable> 冪等重用存活容器實例、透過可變 callbacksRef 維持最新回呼，並自動銷毀已脫離 DOM 之容器實例。"
   - file_path: modules/searchManager.js
-    description: "[功能] 搜尋過濾模組。多關鍵字(AND)+tag: 語法解析,過濾+<mark>反白+URL網域比對,覆蓋 tabs/其他視窗/bookmarks/readingList/newswire/archive 全區塊(BASE-025 補齊後兩者;共用 highlightTitleEl/clearTitleEl/setMatchedDomainEl helper,tab 路徑因 _refs 快取另行)。反白安全依據:highlightText 對每一段先 escapeHtml 才組 mark(BASE-017 的快訊反白禁令據此解除)。收合區塊有命中→search-reveal 疊加 class 蓋 display(不碰收合狀態機,清除搜尋自動復原)。監聽 sectionContentRerendered(archive/newswire 重繪後 dispatch)於查詢作用中 debounce 250ms 重跑——快訊即時 prepend 的新列才會被過濾(搜尋中 handleSearch 含書籤樹重繪,連續批次必須收斂)。BASE-030 整合搜尋期間新開分頁豁免隱藏（notifyTabCreatedDuringSearch / getSearchExemptTabIds，清空搜尋或變更關鍵字自動失效）。"
+    description: "[功能] 搜尋過濾模組。多關鍵字(AND)+tag: 語法解析,過濾+<mark>反白+URL網域比對,覆蓋 tabs/其他視窗/bookmarks/readingList/newswire/archive 全區塊(BASE-025 補齊後兩者)。收合區塊有命中→search-reveal 疊加 class 蓋 display(不碰收合狀態機,清除搜尋自動復原)。監聽 sectionContentRerendered 於查詢作用中輕量重濾動態區塊。BASE-030 整合搜尋期間新開分頁豁免隱藏（notifyTabCreatedDuringSearch / getSearchExemptTabIds）。BASE-032 新增閒置空查詢 O(1) 短路、WeakMap 列中繼資料與子節點快取（隨原始標題/網址自動失效）、讀寫分離兩階段批次更新、零 innerHTML 之增量伸縮 Text/<mark> 反白節點池、反向標籤索引加速 tag: 書籤過濾與 90ms 輸入合併。"
   - file_path: modules/searchHistoryStore.js
     description: "[功能] 跨介面搜尋關鍵字歷史儲存層（BASE-030，createSearchHistoryStore DI）。以 chrome.storage.local.searchHistory（LRU 上限 8 筆）搭配 storage.onChanged 即時同步 Sidepanel 與 Spotlight；無痕視窗阻擋新關鍵字寫入（允許使用者手動刪除／清除既有歷史），Spotlight 切換 spotlightOriginWindowId 時經 setSearchHistoryIncognito 動態更新（解析期間 fail-closed）。"
   - file_path: modules/ui/searchHistoryUI.js
@@ -137,7 +140,7 @@ key_files:
   - file_path: modules/ui/contextMenuManager.js
     description: "[UI] 分頁右鍵選單（與書籤用 bookmarkContextMenu 分離）。手工組 .custom-context-menu，項目依序：Copy URL、加入閱讀清單（chrome:// 過濾、已存在 disabled）、「一律將此網站分到群組…」（BASE-022，http/https 限定→routingRuleUI）、「稍後再看…」（BASE-024 P3，http/https 限定→archiveRenderer.promptSnoozeTab）。E2E 以 i18n label 尋找項目（勿依賴順序/數量）。"
   - file_path: modules/ui/archiveRenderer.js
-    description: "[UI] 封存區 renderer（BASE-024 P2）。#archive-section：snooze 項置頂（時鐘 badge=formatWakeTime，點擊=提前喚醒、刪除鈕=取消轉封存）＋封存項（相對時間，點擊=還原開分頁、hover 刪除）；header 數字 badge（>99→99+）、清空需 confirm、收合存 sync archiveCollapsed；三條件全空（封存空∧snooze空∧開關關）整塊隱藏（SA D1）。**只讀 store**——所有寫入送 lifecycle:* 訊息給 SW 單一寫者；storage.onChanged（local 兩 key + sync 開關）debounce refresh；lifecycle:archived 廣播→整輪復原 toast（claimUndo）。P3 增 promptSnoozeTab（右鍵入口流程）：showSnoozeDialog 四時段 → lifecycle:snooze 訊息、**ack ok 才關分頁**（fail-CLOSED——與 routing claim 的 fail-open 相反，資料遺失防線要求）。"
+    description: "[UI] 封存區 renderer（BASE-024 P2）。#archive-section：snooze 項置頂（時鐘 badge=formatWakeTime，點擊=提前喚醒、刪除鈕=取消轉封存）＋封存項（相對時間，點擊=還原開分頁、hover 刪除）；header 數字 badge（>99→99+）、清空需 confirm、收合存 sync archiveCollapsed；三條件全空（封存空∧snooze空∧開關關）整塊隱藏（SA D1）。**只讀 store**——所有寫入送 lifecycle:* 訊息給 SW 單一寫者；storage.onChanged（local 兩 key + sync 開關）debounce refresh；lifecycle:archived 廣播→整輪復原 toast（claimUndo）。P3 增 promptSnoozeTab（右鍵入口流程）：showSnoozeDialog 四時段 → lifecycle:snooze 訊息、**ack ok 才關分頁**（fail-CLOSED——與 routing claim 的 fail-open 相反，資料遺失防線要求）。BASE-032 改採 keyed DOM 節點池（cloneNode 模板＋簽章增量修補＋陳舊 ID 回收），保留焦點並維持 sectionContentRerendered 契約。"
   - file_path: modules/utils/timeUtils.js
     description: "[工具][純函式] 時間格式化（BASE-024 P2，repo 首個共用時間 util）。formatRelativeTime（分/時/天級，i18n 帶參 key timeMinutesAgo 等）、formatWakeTime（今天→HH:mm、明天→wakeTomorrow($1)、其餘→Intl 短星期+時刻）；now 與 getMessage 皆入參可單元測試。"
   - file_path: modules/routing/routingRulesSyncLogic.js
@@ -149,7 +152,7 @@ key_files:
   - file_path: modules/rss/rssSyncLogic.js
     description: "[功能][純函式] RSS 狀態跨裝置合併邏輯（set-union / id-merge，非 workspace 的 rev 模型）。mergeRssState（hashes union+cap、subs 依 id 合併 updatedAt-LWW + lastFetched-max、tombstone deletedAt≥updatedAt 排除 + union + GC 180d）對固定 now 交換律+冪等（no-op write guard 收斂前提）；mergeHashesForWrite、capHashes、nextTimestamp(Lamport-lite)、canonicalizeRssState/rssStateEqual。MAX_STORED_HASHES=5000。"
   - file_path: modules/ui/readingListRenderer.js
-    description: "[UI] 閱讀清單渲染。負責閱讀清單項目的 DOM 生成、事件處理（點擊/刪除/切換已讀）、展開收合、鍵盤導航、新項目標籤、排序功能 (日期/標題)。"
+    description: "[UI] 閱讀清單渲染。負責閱讀清單項目的 DOM 生成、事件處理（點擊/刪除/切換已讀）、展開收合、鍵盤導航、新項目標籤、排序功能 (日期/標題)。BASE-032 改採 URL keyed DOM 節點池、cloneNode 模板、快取排序偏好（消除暖渲染 storage IPC）與焦點連續性保護。"
   - file_path: modules/icons.js
     description: "[UI] Icon 系統(M3)。以 Material Symbols Outlined(viewBox 0 -960 960 960, fill=currentColor)集中管理；ICONS map(~40 icon)+ renderIcon/renderIconEl/hasIcon helper;既有 *_ICON_SVG 常數沿用同名匯出(改以 Material Symbols 重繪)。全 UI emoji 圖示改用此系統(inline SVG via innerHTML)。"
   - file_path: modules/aiManager.js
@@ -169,21 +172,21 @@ key_files:
   - file_path: modules/ui/aiCleanupUI.js
     description: "[UI] AI Tab Cleanup 介面。Phase 4b 新增；在 Smart Group 旁顯示 🧹 按鈕，inline section 展示 AI 建議的可關閉分頁清單（預設不勾選 + 全選控制；降低雲端模型下 prompt-injection 誤關分頁的影響面）。Phase 12(批B) 每列加 tab group badge（彩色圓點 + 群組名，未分組不顯示），用 resolveTabGroupBadge 判定。"
   - file_path: modules/ui/hoverSummarizeManager.js
-    description: "[功能] Hover Summarize 核心邏輯。管理 2 秒 debounce、AbortController 取消、chrome.scripting 文字擷取、aiManager.summarizePageStreaming 摘要（builtin 與雲端皆原生串流）、記憶體快取；hover 時暫時移除分頁列原生 title（透過 hoverTooltip.suppressAnchorTitle），避免瀏覽器內建 tooltip 疊住摘要。"
+    description: "[功能] Hover Summarize 核心邏輯。管理 2 秒 debounce、AbortController 取消、chrome.scripting 文字擷取、aiManager.summarizePageStreaming 摘要（builtin 與雲端皆原生串流）、記憶體快取；hover 時暫時移除分頁列原生 title（透過 hoverTooltip.suppressAnchorTitle），避免瀏覽器內建 tooltip 疊住摘要。BASE-032 新增 #content-container 與 window 被動捲動即時取消計時器與隱藏殘留氣泡、同列子節點 mouseover/mouseout 去重及 api.getTab 封裝呼叫。"
   - file_path: modules/ui/hoverTooltip.js
-    description: "[UI] Hover Summarize 的 Tooltip UI 元件。提供 show/hide/updateStreamChunk 與 suppressAnchorTitle/restoreAnchorTitle（暫存並移除 anchor 的原生 title 屬性，還原時復原）API，含 shimmer 載入動畫與 glassmorphism 樣式。"
+    description: "[UI] Hover Summarize 的 Tooltip UI 元件。提供 show/hide/updateStreamChunk 與 suppressAnchorTitle/restoreAnchorTitle（暫存並移除 anchor 的原生 title 屬性，還原時復原）API，含 shimmer 載入動畫與 glassmorphism 樣式。BASE-032 改為零 innerHTML 子節點參照快取、先讀座標後批次寫入 DOM 單趟定位，並支援 hideImmediately / isHoverTooltipActive 供捲動守門。"
   - file_path: spotlight.html
     description: "[UI] Spotlight 搜尋彈窗頁面。以置中彈窗形式呈現，由 Cmd+Shift+K 快捷鍵（commandOpenSearch）開啟；連結 sidepanel.css（共用元件樣式）+ spotlight.js（ESM 入口）。無獨立 CSS 檔案。"
   - file_path: spotlight.js
     description: "[UI] Spotlight 頁面的 ESM 入口。初始化 spotlightController，串連搜尋 UI 與資料層；prod build 由 esbuild bundle + minify。"
   - file_path: modules/spotlight/spotlightController.js
-    description: "[功能] Spotlight 搜尋控制器。管理置中搜尋彈窗的生命週期（開啟/關閉）、輸入處理、結果渲染，以及透過 panelBridge 與 sidepanel context 溝通。"
+    description: "[功能] Spotlight 搜尋控制器。管理置中搜尋彈窗的生命週期（開啟/關閉）、輸入處理、結果渲染，以及透過 panelBridge 與 sidepanel context 溝通。BASE-032 升級為 O(1) 方向鍵選取切換（含 Ctrl+N/P、PageUp/Down、Cmd/Alt+1..9 快速執行）、rAF 合併 scrollIntoView 與 keyed 列節點池重用（零圖示閃爍、零 innerHTML）。"
   - file_path: modules/commandPalette/searchContext.js
-    description: "[功能] Spotlight 來源視窗上下文。儲存 Spotlight 啟動時的「來源 normal 視窗 id」（setOriginWindowId / getOriginWindowId）；因 Spotlight 為獨立 popup 視窗，item handler 須作用於使用者的瀏覽器視窗而非 popup，故由此提供作用目標視窗。"
+    description: "[功能] Spotlight 來源視窗上下文與會話快取失效協調器。儲存 Spotlight 啟動時的「來源 normal 視窗 id」（setOriginWindowId / getOriginWindowId）；BASE-032 新增分域單調版本計數（tabs/bookmarks/readingList/workspaces/actions/tags）與 Chrome 事件選擇性失效監聽（ensureSpotlightSessionListeners）。"
   - file_path: modules/commandPalette/panelBridge.js
     description: "[通訊] Spotlight → sidepanel 橋接器（非 runtime messaging）。requestPanelAction 將 UI 類動作以 chrome.storage.session 旗標 pendingPanelAction 寫入並 sidePanel.open(來源視窗)，交由 sidepanel.js 的 consumePendingPanelAction 在正確 context 執行；openUrlInOrigin / resolveTargetWindowId 負責在來源 normal 視窗開分頁。ISSUE-162 WP3:旗標帶定址 windowId + ts,純函式 classifyPendingAction(execute/ignore/expired)守門——非目標視窗的 panel 不消費(防錯窗執行/雙重執行),TTL 15s 過期丟棄,sidePanel.open 失敗主動清旗標。"
   - file_path: modules/commandPalette/dataProvider.js
-    description: "[功能] Command Palette / Spotlight 資料源。Phase 5 新增；聚合多個 source 的搜尋結果與分組顯示邏輯；index.js 已移除，資料/動作層（dataProvider/actions/nlSearch）現直接供獨立 Spotlight 彈窗（Cmd+Shift+K）使用。"
+    description: "[功能] Command Palette / Spotlight 資料源。Phase 5 新增；聚合多個 source 的搜尋結果與分組顯示邏輯供獨立 Spotlight 彈窗（Cmd+Shift+K）使用。BASE-032 新增工作階段記憶體候選語料庫（預正規化 _lowerTitle/_lowerUrl/_domain/_tags）、前綴增量收斂、分支定界 Top-8 多訊號排序與結果快取，消除逐字輸入時的重複 Chrome IPC。"
   - file_path: modules/commandPalette/actions.js
     description: "[功能] Command Palette 動作集合。Phase 5 新增；包含 new tab / smart group / AI cleanup / workspace 管理等可執行動作。"
   - file_path: modules/commandPalette/nlSearch.js
@@ -247,15 +250,19 @@ key_files:
   - file_path: modules/readingList/summaryRecorder.js
     description: "[功能] Reading List 摘要錄製器。Phase 8a 新增；當使用者把開啟中分頁加入 Reading List 時，自動透過 Summarizer API 摘要並存檔，離線時可預覽。"
   - file_path: modules/utils/searchUtils.js
-    description: "[工具] 搜尋純函式工具。Phase 1.2 提取自 searchManager；避免測試時連帶 import elements.js 觸發 DOM 存取，含 matchesAnyKeyword、extractDomain。"
+    description: "[工具][純函式] 搜尋與相關性評分工具。Phase 1.2 提取自 searchManager；避免測試時連帶 import elements.js 觸發 DOM 存取。BASE-032 新增 LRU 快取之 compileSearchQueryPlan（預編譯單趟交替正則）、LRU extractDomain、findHighlightIntervals、100% XSS 安全之 highlightText，以及多層級相關性評分（scoreSearchMatch / scoreNormalizedCandidate 支援分支定界剪枝）。"
   - file_path: modules/utils/pageContentExtractor.js
     description: "[工具] 頁面內容擷取。Phase 8 新增；給 reading list 摘要、hover 摘要與網頁導讀使用，透過 chrome.scripting 抓取頁面文字；支援 maxLen 參數（預設 1500，雲端供應商由 aiManager.getInputCharBudget 放寬）。"
   - file_path: modules/keyboardManager.js
     description: "[功能] 鍵盤快捷鍵管理。Phase 9 新增；管理 sidepanel 內 keyboard shortcuts（受限於 chrome.commands API 4-command 上限，sidepanel-only 快捷鍵走自管路線）。"
   - file_path: modules/ui/tab/tabListeners.js
-    description: "[UI] 分頁事件監聽。Phase 3 重構自 tabRenderer.js；負責 click / drag / contextmenu 等事件綁定。"
+    description: "[UI] 分頁事件監聽。Phase 3 重構自 tabRenderer.js；負責 click / drag / contextmenu 等事件綁定。BASE-032 配合 keyed _state/_refs 快取直接切換群組收合與音訊徽章，並區分鍵盤／滑鼠與背景焦點還原避免捲動跳動。"
   - file_path: modules/ui/tab/splitViewRenderer.js
-    description: "[UI] Split View 分頁渲染。Phase 3 重構自 tabRenderer.js；專門處理 split-view 分頁顯示。"
+    description: "[UI] Split View 分頁渲染。Phase 3 重構自 tabRenderer.js；專門處理 split-view 分頁顯示。BASE-032 接 reconcileChildrenFast 就地重用 .tab-split-group 容器與子分頁節點。"
+  - file_path: modules/ui/tab/reconcileChildren.js
+    description: "[UI][純 DOM 工具] 雙端零額外配置 DOM 子節點就地調合器（BASE-032，reconcileChildrenFast）。以遞增世代標記先移除死節點再雙端游標對齊，確保未變更列永不脫離 DOM（保留點擊事件鏈、CSS :hover 與鍵盤焦點）。"
+  - file_path: modules/ui/tab/tabUpdateScheduler.js
+    description: "[UI][DI] 分頁更新合併排程器（BASE-032，createTabUpdateScheduler）。合併同幀與飛行中尾隨的 updateTabList 請求並單調升級 includeOtherWindows，可見時走 rAF + 24ms 保險計時、背景隱藏或無 rAF 環境自動退回 setTimeout(0) 防凍結。"
   - file_path: jest.config.js
     description: "[Test] Jest 設定（Phase 1.2 補單元測試骨架）。設定 jsdom 環境、transform 使用 esbuild-jest。"
   - file_path: jest.esbuild-transform.cjs

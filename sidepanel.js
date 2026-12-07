@@ -355,12 +355,16 @@ async function initialize() {
     ui.initAiGrouper();
     ui.initAiCleanup();
     ui.initPageReader();
-    // 區塊排序(BASE-015):在首次內容渲染前套用 wrapper 順序,避免內容先以
-    // 預設序繪出再跳動;後續變更由 settingsBridge 的 sectionOrderChanged 驅動。
-    await ui.initSectionOrder();
-    // Workspace cache must be loaded BEFORE the first updateTabList(): the
-    // Other Windows section titles windows by their bound workspace's name.
-    await workspaceManager.initWorkspaces();
+    // 區塊排序(BASE-015)、Workspace 快取、書籤標籤與閱讀清單摘要皆為獨立 storage 讀取：
+    // 合併為單一並行批次，減少啟動序列 IPC 往返，並確保首次 refreshBookmarks /
+    // refreshReadingList 時標籤圓點與 AI 摘要皆已就緒（避免已展開資料夾以空標籤快取）。
+    await Promise.all([
+        ui.initSectionOrder(),
+        workspaceManager.initWorkspaces(),
+        tagManager.initTags(),
+        state.initReadingListSummary(),
+        readingListSummaryStore.initSummaries(),
+    ]);
     await updateTabList({ immediate: true, includeOtherWindows: true });
 
     refreshBookmarks();
@@ -394,7 +398,6 @@ async function initialize() {
     // Drive-sync status badge: non-blocking; reads initial status from storage
     // and listens for driveSyncStatusChanged (dispatched by initSettingsBridge).
     initDriveSyncBadge().catch(err => console.warn('[sync] badge init failed:', err));
-    await tagManager.initTags(); // Load bookmark tags before command palette / tools UI
     // Prune orphaned bookmarkTags entries (bookmarks deleted while we weren't
     // watching). 時機(ISSUE-162 B6):暖啟動時 cache 是上個 session 的快照、
     // 真正的 rebuild 在背景跑 — 立刻 prune 會拿陳舊快照誤刪「仍然存在的
@@ -409,13 +412,6 @@ async function initialize() {
                 .catch(err => console.warn('[tags] prune failed:', err));
         }, { once: true });
     }
-    // Parallelize the two independent storage reads (sync + local) so the
-    // total init time doesn't lengthen the critical path before refreshBookmarks
-    // settles — CI puppeteer tests were sensitive to even small init delays.
-    await Promise.all([
-        state.initReadingListSummary(),
-        readingListSummaryStore.initSummaries(),
-    ]);
     initSummaryRecorder();
     document.addEventListener('readingListSummaryAdded', () => refreshReadingList());
     // Pick up summaries written by other open sidepanels.
