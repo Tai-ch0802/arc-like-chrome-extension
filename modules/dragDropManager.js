@@ -3,91 +3,217 @@ import * as ui from './uiManager.js';
 import * as state from './stateManager.js';
 import * as modal from './modalManager.js';
 
-let tabSortableInstances = [];
-let bookmarkSortableInstances = [];
+/** @type {Map<HTMLElement, any>} Live container -> Sortable instance map for #tab-list and .tab-group-content */
+const tabSortableMap = new Map();
+/** @type {Map<HTMLElement, any>} Live container -> Sortable instance map for #bookmark-list and .folder-content */
+const bookmarkSortableMap = new Map();
+
+/** Mutable callback refs so reused Sortable instances never invoke stale closures */
+const callbacksRef = {
+    updateTabList: null,
+    refreshBookmarks: null,
+};
+
+let tabSortableEpoch = 0;
+let bmSortableEpoch = 0;
 let folderOpenTimer = null;
+let folderExpandedListenerBound = false;
+
+const TAB_SORTABLE_OPTIONS = {
+    group: {
+        name: 'shared-list',
+        pull: true,
+        put: true
+    },
+    animation: 150,
+    scroll: true,
+    scrollSensitivity: 50,
+    scrollSpeed: 15,
+    // Specify which elements can be dragged:
+    // - .tab-item (but not .in-split-view - those are filtered out)
+    // - .tab-group-header
+    // - .tab-split-group (entire split view groups)
+    draggable: '.tab-item, .tab-group-header, .tab-split-group',
+    // Prevent dragging individual tabs within a split view to preserve splitViewId
+    filter: '.in-split-view',
+    preventOnFilter: true,
+    onEnd: (evt) => handleDragEnd(evt, callbacksRef.updateTabList),
+    onAdd: (evt) => handleDragAdd(evt, callbacksRef.updateTabList),
+};
+
+const BOOKMARK_SORTABLE_OPTIONS = {
+    group: {
+        name: 'shared-list',
+        pull: true,
+        put: true
+    },
+    animation: 150,
+    scroll: true,
+    scrollSensitivity: 50,
+    scrollSpeed: 15,
+    // Only allow dragging .bookmark-item and .bookmark-folder, not .folder-content
+    draggable: '.bookmark-item, .bookmark-folder',
+    onEnd: (evt) => handleBookmarkDrop(evt, callbacksRef.refreshBookmarks, callbacksRef.updateTabList),
+    onAdd: (evt) => handleBookmarkDrop(evt, callbacksRef.refreshBookmarks, callbacksRef.updateTabList),
+    onDragOver: function (evt) {
+        clearTimeout(folderOpenTimer);
+        const { related } = evt;
+        if (related && related.classList) {
+            const isCollapsedFolder = related.classList.contains('bookmark-folder') &&
+                related.getAttribute('aria-expanded') === 'false';
+            if (isCollapsedFolder) {
+                folderOpenTimer = setTimeout(() => {
+                    related.click();
+                }, 1000);
+            }
+        }
+    },
+};
+
+function resolveTabContainer() {
+    if (ui.tabListContainer && ui.tabListContainer.isConnected) return ui.tabListContainer;
+    return document.getElementById('tab-list') || ui.tabListContainer;
+}
+
+function resolveBookmarkContainer() {
+    if (ui.bookmarkListContainer && ui.bookmarkListContainer.isConnected) return ui.bookmarkListContainer;
+    return document.getElementById('bookmark-list') || ui.bookmarkListContainer;
+}
+
+function pruneDisconnectedFromMap(map) {
+    for (const [el, instance] of map) {
+        if (!el.isConnected) {
+            instance.destroy();
+            map.delete(el);
+        }
+    }
+}
 
 function initialize(refreshBookmarks, updateTabList) {
     initializeTabSortable(updateTabList);
     initializeBookmarkSortable(refreshBookmarks, updateTabList);
 
-    // Listen for folder expansion to reinitialize Sortable for new containers
-    document.addEventListener('folderExpanded', () => {
-        initializeBookmarkSortable(refreshBookmarks, updateTabList);
-    });
+    if (!folderExpandedListenerBound) {
+        folderExpandedListenerBound = true;
+        // Listen for folder expansion to initialize Sortable for newly expanded containers
+        document.addEventListener('folderExpanded', () => {
+            initializeBookmarkSortable(callbacksRef.refreshBookmarks, callbacksRef.updateTabList);
+        });
+    }
 }
 
 function initializeTabSortable(updateTabList) {
-    tabSortableInstances.forEach(instance => instance.destroy());
-    tabSortableInstances = [];
-    const sortableOptions = {
-        group: {
-            name: 'shared-list',
-            pull: true,
-            put: true
-        },
-        animation: 150,
-        scroll: true,
-        scrollSensitivity: 50,
-        scrollSpeed: 15,
-        // Specify which elements can be dragged:
-        // - .tab-item (but not .in-split-view - those are filtered out)
-        // - .tab-group-header
-        // - .tab-split-group (entire split view groups)
-        draggable: '.tab-item, .tab-group-header, .tab-split-group',
-        // Prevent dragging individual tabs within a split view to preserve splitViewId
-        filter: '.in-split-view',
-        preventOnFilter: true,
-        onEnd: (evt) => handleDragEnd(evt, updateTabList),
-        onAdd: (evt) => handleDragAdd(evt, updateTabList),
-    };
-    tabSortableInstances.push(new Sortable(ui.tabListContainer, sortableOptions));
-    // Only initialize Sortable on tab groups within the main tab list
-    ui.tabListContainer.querySelectorAll('.tab-group-content').forEach(groupContent => {
-        tabSortableInstances.push(new Sortable(groupContent, sortableOptions));
-    });
+    if (typeof updateTabList === 'function') {
+        callbacksRef.updateTabList = updateTabList;
+    }
+
+    const rootContainer = resolveTabContainer();
+    if (typeof Sortable === 'undefined' || !rootContainer || !rootContainer.isConnected) {
+        pruneDisconnectedFromMap(tabSortableMap);
+        return;
+    }
+
+    const epoch = ++tabSortableEpoch;
+    let activeCount = 1;
+    rootContainer._tabSortableEpoch = epoch;
+    if (!tabSortableMap.has(rootContainer)) {
+        tabSortableMap.set(rootContainer, new Sortable(rootContainer, TAB_SORTABLE_OPTIONS));
+    }
+
+    // .tab-group-content containers in the main tab list are direct children of #tab-list.
+    // Walking direct siblings skips traversing thousands of inner tab spans/buttons/SVGs.
+    for (let child = rootContainer.firstElementChild; child !== null; child = child.nextElementSibling) {
+        if (child.classList.contains('tab-group-content')) {
+            child._tabSortableEpoch = epoch;
+            activeCount++;
+            if (!tabSortableMap.has(child)) {
+                tabSortableMap.set(child, new Sortable(child, TAB_SORTABLE_OPTIONS));
+            }
+        }
+    }
+
+    if (tabSortableMap.size !== activeCount) {
+        for (const [el, instance] of tabSortableMap) {
+            if (el._tabSortableEpoch !== epoch || !el.isConnected) {
+                instance.destroy();
+                tabSortableMap.delete(el);
+            }
+        }
+    }
+}
+
+function syncBookmarkContainerTree(container, epoch) {
+    let count = 1;
+    container._bmSortableEpoch = epoch;
+    if (!bookmarkSortableMap.has(container)) {
+        bookmarkSortableMap.set(container, new Sortable(container, BOOKMARK_SORTABLE_OPTIONS));
+    }
+    // .folder-content is always a direct child of #bookmark-list or a parent .folder-content
+    for (let child = container.firstElementChild; child !== null; child = child.nextElementSibling) {
+        if (child.classList.contains('folder-content')) {
+            count += syncBookmarkContainerTree(child, epoch);
+        }
+    }
+    return count;
 }
 
 function initializeBookmarkSortable(refreshBookmarks, updateTabList) {
-    bookmarkSortableInstances.forEach(instance => instance.destroy());
-    bookmarkSortableInstances = [];
-    const sortableOptions = {
-        group: {
-            name: 'shared-list',
-            pull: true,
-            put: true
-        },
-        animation: 150,
-        scroll: true,
-        scrollSensitivity: 50,
-        scrollSpeed: 15,
-        // Only allow dragging .bookmark-item and .bookmark-folder, not .folder-content
-        draggable: '.bookmark-item, .bookmark-folder',
-        onEnd: (evt) => handleBookmarkDrop(evt, refreshBookmarks, updateTabList),
-        onAdd: (evt) => handleBookmarkDrop(evt, refreshBookmarks, updateTabList),
-        onDragOver: function (evt) {
-            clearTimeout(folderOpenTimer);
-            const { related } = evt;
-            if (related && related.classList) {
-                const isCollapsedFolder = related.classList.contains('bookmark-folder') &&
-                    related.getAttribute('aria-expanded') === 'false';
-                if (isCollapsedFolder) {
-                    folderOpenTimer = setTimeout(() => {
-                        related.click();
-                    }, 1000);
-                }
+    if (typeof refreshBookmarks === 'function') {
+        callbacksRef.refreshBookmarks = refreshBookmarks;
+    }
+    if (typeof updateTabList === 'function') {
+        callbacksRef.updateTabList = updateTabList;
+    }
+
+    const rootContainer = resolveBookmarkContainer();
+    if (typeof Sortable === 'undefined' || !rootContainer || !rootContainer.isConnected) {
+        pruneDisconnectedFromMap(bookmarkSortableMap);
+        return;
+    }
+
+    const epoch = ++bmSortableEpoch;
+    const activeCount = syncBookmarkContainerTree(rootContainer, epoch);
+
+    if (bookmarkSortableMap.size !== activeCount) {
+        for (const [el, instance] of bookmarkSortableMap) {
+            if (el._bmSortableEpoch !== epoch || !el.isConnected) {
+                instance.destroy();
+                bookmarkSortableMap.delete(el);
             }
-        },
-    };
+        }
+    }
+}
 
-    // Initialize Sortable on all folder-content containers within the bookmark section only.
-    // This excludes Other Windows section which should be read-only.
-    const folderContents = Array.from(ui.bookmarkListContainer.querySelectorAll('.folder-content'));
-    const sortableContainers = [ui.bookmarkListContainer, ...folderContents];
+/**
+ * Returns the live Map of tab containers to Sortable instances (for diagnostics & unit tests).
+ * @returns {Map<HTMLElement, any>}
+ */
+function getTabSortableMap() {
+    return tabSortableMap;
+}
 
-    sortableContainers.forEach(container => {
-        bookmarkSortableInstances.push(new Sortable(container, sortableOptions));
-    });
+/**
+ * Returns the live Map of bookmark containers to Sortable instances (for diagnostics & unit tests).
+ * @returns {Map<HTMLElement, any>}
+ */
+function getBookmarkSortableMap() {
+    return bookmarkSortableMap;
+}
+
+/**
+ * Destroys all active Sortable instances and resets tracking maps (for tests).
+ */
+function resetSortableInstances() {
+    for (const instance of tabSortableMap.values()) {
+        instance.destroy();
+    }
+    tabSortableMap.clear();
+    for (const instance of bookmarkSortableMap.values()) {
+        instance.destroy();
+    }
+    bookmarkSortableMap.clear();
+    callbacksRef.updateTabList = null;
+    callbacksRef.refreshBookmarks = null;
 }
 
 async function handleDragEnd(evt, updateTabList) {
@@ -173,8 +299,6 @@ async function moveItem(item, newIndex, container) {
     // which eliminates O(N) operations on large tab lists.
     const targetElement = getNextDraggable(item);
 
-    // console.log("moveItem", { item, targetElement });
-
     let targetAbsoluteIndex = -1;
     if (targetElement) {
         if (targetElement.classList.contains('tab-item')) {
@@ -200,8 +324,6 @@ async function moveItem(item, newIndex, container) {
         }
     }
 
-    // console.log("Calculated targetAbsoluteIndex:", targetAbsoluteIndex);
-
     if (item.classList.contains('tab-item')) {
         const tabIdToMove = parseInt(item.dataset.tabId, 10);
         await api.moveTab(tabIdToMove, targetAbsoluteIndex);
@@ -216,7 +338,6 @@ async function moveItem(item, newIndex, container) {
         }
     }
 }
-
 
 async function handleBookmarkDrop(evt, refreshBookmarks, updateTabList) {
     const { item, to, newIndex } = evt;
@@ -237,8 +358,8 @@ async function handleBookmarkDrop(evt, refreshBookmarks, updateTabList) {
                 if (!confirm) {
                     // User cancelled, do not create bookmark.
                     // SortableJS will handle returning the item to its original list.
-                    refreshBookmarks(); // This will now show the linked icon
-                    updateTabList();
+                    if (refreshBookmarks) refreshBookmarks();
+                    if (updateTabList) updateTabList();
                     return;
                 }
             }
@@ -253,22 +374,23 @@ async function handleBookmarkDrop(evt, refreshBookmarks, updateTabList) {
                 await state.addLinkedTab(newBookmark.id, tabId);
             }
             item.remove();
-            refreshBookmarks(); // This will now show the linked icon
-            updateTabList();
+            if (refreshBookmarks) refreshBookmarks();
+            if (updateTabList) updateTabList();
         }
         return;
     }
     const bookmarkId = item.dataset.bookmarkId;
     const newParentId = to.dataset.parentId;
     if (!bookmarkId || !newParentId) return;
+    let safeIndex;
     try {
         const destinationChildren = await api.getBookmarkChildren(newParentId);
-        const safeIndex = Math.min(newIndex, destinationChildren.length);
+        safeIndex = Math.min(newIndex, destinationChildren.length);
         await api.moveBookmark(bookmarkId, {
             parentId: newParentId,
             index: safeIndex
         });
-        refreshBookmarks();
+        if (refreshBookmarks) refreshBookmarks();
     } catch (error) {
         console.error("Failed to move bookmark with safe index. Details:", {
             bookmarkId,
@@ -277,8 +399,15 @@ async function handleBookmarkDrop(evt, refreshBookmarks, updateTabList) {
             safeIndex,
             error
         });
-        refreshBookmarks();
+        if (refreshBookmarks) refreshBookmarks();
     }
 }
 
-export { initialize, initializeTabSortable, initializeBookmarkSortable };
+export {
+    initialize,
+    initializeTabSortable,
+    initializeBookmarkSortable,
+    getTabSortableMap,
+    getBookmarkSortableMap,
+    resetSortableInstances,
+};

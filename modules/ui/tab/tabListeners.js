@@ -11,6 +11,7 @@ import { showContextMenu } from '../contextMenuManager.js';
 
 let listenersInitialized = false;
 let listenerAbortController = null;
+let boundContainer = null;
 
 /**
  * @param {HTMLElement} container - The tab list container element.
@@ -20,8 +21,13 @@ let listenerAbortController = null;
  * }} deps
  */
 export function initTabListeners(container, deps) {
-    if (listenersInitialized) return;
+    if (!container) return;
+    if (listenersInitialized && boundContainer === container) return;
+    if (listenerAbortController) {
+        listenerAbortController.abort();
+    }
     listenersInitialized = true;
+    boundContainer = container;
 
     let lastInputWasKeyboard = true;
 
@@ -31,7 +37,7 @@ export function initTabListeners(container, deps) {
     const getTabFromElement = (element) => {
         const tabItem = element.closest('.tab-item');
         if (!tabItem) return null;
-        const tabId = parseInt(tabItem.dataset.tabId);
+        const tabId = tabItem._tabId !== undefined ? tabItem._tabId : parseInt(tabItem.dataset.tabId, 10);
         return deps.getTabsCache().get(tabId);
     };
 
@@ -39,8 +45,8 @@ export function initTabListeners(container, deps) {
         const header = element.closest('.tab-group-header');
         if (!header) return null;
         return {
-            id: parseInt(header.dataset.groupId),
-            collapsed: header.dataset.collapsed === 'true',
+            id: header._groupId !== undefined ? header._groupId : parseInt(header.dataset.groupId, 10),
+            collapsed: header._state ? header._state.collapsed : (header.dataset.collapsed === 'true'),
             element: header
         };
     };
@@ -77,19 +83,28 @@ export function initTabListeners(container, deps) {
         const groupData = getGroupData(e.target);
         if (groupData) {
             const header = groupData.element;
+            const refs = header._refs;
             const content = header.nextElementSibling;
-            const arrow = header.querySelector('.tab-group-arrow');
-            const audioBadge = header.querySelector('.group-audio-indicator');
+            const arrow = refs ? refs.arrow : header.querySelector('.tab-group-arrow');
+            const audioBadge = refs ? refs.audioBadge : header.querySelector('.group-audio-indicator');
 
             const newCollapsedState = !groupData.collapsed;
-            content.style.display = newCollapsedState ? 'none' : 'block';
+            if (content) {
+                content.style.display = newCollapsedState ? 'none' : 'block';
+                if (content._state) content._state.collapsed = newCollapsedState;
+            }
             if (arrow) arrow.classList.toggle('is-collapsed', newCollapsedState);
             if (audioBadge) {
-                const hasPlaying = header.dataset.hasPlayingChild === 'true';
+                const hasPlaying = header._state
+                    ? header._state.hasPlaying
+                    : (header.dataset.hasPlayingChild === 'true');
                 audioBadge.classList.toggle('hidden', !(newCollapsedState && hasPlaying));
             }
             header.setAttribute('aria-expanded', (!newCollapsedState).toString());
             header.dataset.collapsed = newCollapsedState ? 'true' : 'false';
+            if (header._state) {
+                header._state.collapsed = newCollapsedState;
+            }
 
             api.updateTabGroup(groupData.id, { collapsed: newCollapsedState });
             return;
@@ -153,13 +168,15 @@ export function initTabListeners(container, deps) {
     }, { signal });
 
     // Auto-scroll on focusin only for keyboard navigation. Mouse-click focus
-    // would otherwise jump the scroll after DOM reconciliation post-onActivated.
+    // and background render focus restoration must not jump scroll position.
     container.addEventListener('focusin', (e) => {
-        if (!lastInputWasKeyboard) return;
+        if (!lastInputWasKeyboard || container._restoringFocus) return;
         const tabItem = e.target.closest('.tab-item');
-        if (tabItem) {
+        if (tabItem && typeof tabItem.scrollIntoView === 'function') {
             setTimeout(() => {
-                tabItem.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                if (typeof tabItem.scrollIntoView === 'function') {
+                    tabItem.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                }
             }, 0);
         }
     }, { signal });
@@ -175,4 +192,5 @@ export function resetTabListeners() {
         listenerAbortController = null;
     }
     listenersInitialized = false;
+    boundContainer = null;
 }

@@ -5,7 +5,7 @@
  *
  * Pure module: caller provides caches and the per-tab element factory.
  */
-import { reconcileDOM } from '../../utils/domUtils.js';
+import { reconcileChildrenFast } from './reconcileChildren.js';
 
 /**
  * Builds a Map<splitViewId, Tab[]> from the current tab list.
@@ -14,12 +14,15 @@ import { reconcileDOM } from '../../utils/domUtils.js';
  */
 export function buildSplitTabsMap(tabs) {
     const map = new Map();
-    for (const tab of tabs) {
+    for (let i = 0; i < tabs.length; i++) {
+        const tab = tabs[i];
         if (tab.splitViewId && tab.splitViewId > 0) {
-            if (!map.has(tab.splitViewId)) {
-                map.set(tab.splitViewId, []);
+            let bucket = map.get(tab.splitViewId);
+            if (!bucket) {
+                bucket = [];
+                map.set(tab.splitViewId, bucket);
             }
-            map.get(tab.splitViewId).push(tab);
+            bucket.push(tab);
         }
     }
     return map;
@@ -33,7 +36,8 @@ export function buildSplitTabsMap(tabs) {
  * @param {{
  *   splitTabsMap: Map<number, chrome.tabs.Tab[]>,
  *   splitGroupElementsCache: Map<number, HTMLElement>,
- *   newSplitGroupElementsCache: Map<number, HTMLElement>,
+ *   newSplitGroupElementsCache?: Map<number, HTMLElement>,
+ *   renderGen?: number,
  *   renderedTabIds: Set<number>,
  *   getOrCreateTabElement: (tab: chrome.tabs.Tab) => HTMLElement,
  * }} ctx
@@ -51,17 +55,28 @@ export function createSplitOrTabRenderer(ctx) {
                 if (!splitGroup) {
                     splitGroup = document.createElement('div');
                     splitGroup.className = 'tab-split-group';
+                    splitGroup.dataset.splitViewId = String(tab.splitViewId);
+                    ctx.splitGroupElementsCache.set(tab.splitViewId, splitGroup);
                 }
-                ctx.newSplitGroupElementsCache.set(tab.splitViewId, splitGroup);
+                if (ctx.newSplitGroupElementsCache) {
+                    ctx.newSplitGroupElementsCache.set(tab.splitViewId, splitGroup);
+                }
+                if (ctx.renderGen !== undefined) {
+                    splitGroup._seenGen = ctx.renderGen;
+                }
 
-                const splitChildren = [];
-                splitTabs.forEach(splitTab => {
+                const splitChildren = new Array(splitTabs.length);
+                for (let i = 0; i < splitTabs.length; i++) {
+                    const splitTab = splitTabs[i];
                     const tabElement = ctx.getOrCreateTabElement(splitTab);
-                    tabElement.classList.add('in-split-view');
-                    splitChildren.push(tabElement);
+                    if (!tabElement._state || !tabElement._state.inSplit) {
+                        tabElement.classList.add('in-split-view');
+                        if (tabElement._state) tabElement._state.inSplit = true;
+                    }
+                    splitChildren[i] = tabElement;
                     ctx.renderedTabIds.add(splitTab.id);
-                });
-                reconcileDOM(splitGroup, splitChildren);
+                }
+                reconcileChildrenFast(splitGroup, splitChildren);
 
                 targetArray.push(splitGroup);
                 return;
@@ -70,7 +85,14 @@ export function createSplitOrTabRenderer(ctx) {
 
         // Not split, or only one tab in the split → render as a normal tab.
         const tabElement = ctx.getOrCreateTabElement(tab);
-        tabElement.classList.remove('in-split-view');
+        if (tabElement._state) {
+            if (tabElement._state.inSplit) {
+                tabElement.classList.remove('in-split-view');
+                tabElement._state.inSplit = false;
+            }
+        } else {
+            tabElement.classList.remove('in-split-view');
+        }
         targetArray.push(tabElement);
         ctx.renderedTabIds.add(tab.id);
     };
