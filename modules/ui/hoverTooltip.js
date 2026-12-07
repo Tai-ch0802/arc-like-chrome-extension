@@ -1,62 +1,110 @@
 /**
  * Hover Tooltip UI Component
  * Manages the floating tooltip DOM element for Hover Summarize.
- * Provides show/hide/update APIs with glassmorphism styling.
+ * Provides show/hide/update APIs with glassmorphism styling and
+ * single read-then-write layout passes to avoid forced synchronous reflow.
  */
 
 /** @type {HTMLElement|null} */
 let tooltipEl = null;
+/** @type {HTMLElement|null} */
+let shimmerEl = null;
+/** @type {HTMLElement|null} */
+let contentEl = null;
+/** @type {HTMLElement|null} */
+let textEl = null;
+/** @type {HTMLElement|null} */
+let metaEl = null;
+/** @type {HTMLElement|null} */
+let domainEl = null;
+
 /** @type {number|null} */
 let hideTimerId = null;
+/** @type {number|null} */
+let pendingShowRafId = null;
 /** @type {boolean} */
 let isMouseInTooltip = false;
+/** @type {boolean} */
+let isStreamRevealed = false;
+/** @type {number} */
+let lastLeft = Number.NaN;
+/** @type {number} */
+let lastTop = Number.NaN;
+
+function cancelPendingShowRaf() {
+    if (pendingShowRafId !== null) {
+        cancelAnimationFrame(pendingShowRafId);
+        pendingShowRafId = null;
+    }
+}
 
 /**
- * Lazily creates the tooltip DOM element.
+ * Lazily creates the tooltip DOM element with cached child references (zero innerHTML).
  * @returns {HTMLElement}
  */
 function getOrCreateTooltip() {
-    if (tooltipEl) return tooltipEl;
+    if (tooltipEl && tooltipEl.isConnected) return tooltipEl;
 
-    tooltipEl = document.createElement('div');
-    tooltipEl.className = 'hover-tooltip';
-    tooltipEl.setAttribute('role', 'tooltip');
-    tooltipEl.innerHTML = `
-        <div class="hover-tooltip__shimmer"></div>
-        <div class="hover-tooltip__content hidden">
-            <span class="hover-tooltip__text"></span>
-        </div>
-        <div class="hover-tooltip__meta hidden">
-            <span class="hover-tooltip__domain"></span>
-        </div>
-    `;
+    const root = document.createElement('div');
+    root.className = 'hover-tooltip';
+    root.setAttribute('role', 'tooltip');
+
+    const shimmer = document.createElement('div');
+    shimmer.className = 'hover-tooltip__shimmer';
+
+    const content = document.createElement('div');
+    content.className = 'hover-tooltip__content hidden';
+
+    const text = document.createElement('span');
+    text.className = 'hover-tooltip__text';
+    content.appendChild(text);
+
+    const meta = document.createElement('div');
+    meta.className = 'hover-tooltip__meta hidden';
+
+    const domain = document.createElement('span');
+    domain.className = 'hover-tooltip__domain';
+    meta.appendChild(domain);
+
+    root.append(shimmer, content, meta);
 
     // Keep tooltip visible when mouse enters it (FR-5.05)
-    tooltipEl.addEventListener('mouseenter', () => {
+    root.addEventListener('mouseenter', () => {
         isMouseInTooltip = true;
-        if (hideTimerId) {
+        if (hideTimerId !== null) {
             clearTimeout(hideTimerId);
             hideTimerId = null;
         }
     });
 
-    tooltipEl.addEventListener('mouseleave', () => {
+    root.addEventListener('mouseleave', () => {
         isMouseInTooltip = false;
         hide();
     });
 
-    document.body.appendChild(tooltipEl);
+    document.body.appendChild(root);
+
+    tooltipEl = root;
+    shimmerEl = shimmer;
+    contentEl = content;
+    textEl = text;
+    metaEl = meta;
+    domainEl = domain;
+    isStreamRevealed = false;
+    lastLeft = Number.NaN;
+    lastTop = Number.NaN;
     return tooltipEl;
 }
 
 /**
- * Positions the tooltip relative to an anchor element.
- * Appears to the right or below the anchor, whichever fits.
- * @param {HTMLElement} anchorEl 
+ * Pure geometry read phase: measures anchor and viewport BEFORE any DOM writes.
+ * @param {HTMLElement} anchorEl
+ * @returns {{left: number, top: number}}
  */
-function positionTooltip(anchorEl) {
-    const tt = getOrCreateTooltip();
+function measureTooltipCoords(anchorEl) {
     const rect = anchorEl.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
     const ttWidth = 280; // max-width from CSS
     const margin = 8;
 
@@ -65,100 +113,123 @@ function positionTooltip(anchorEl) {
     let top = rect.top;
 
     // If tooltip would overflow viewport width, position below
-    if (left + ttWidth > window.innerWidth) {
+    if (left + ttWidth > vw) {
         left = rect.left;
         top = rect.bottom + margin;
     }
 
     // Ensure tooltip doesn't overflow viewport bottom
-    if (top + 80 > window.innerHeight) {
-        top = Math.max(8, window.innerHeight - 100);
+    if (top + 80 > vh) {
+        top = Math.max(8, vh - 100);
     }
 
-    tt.style.left = `${left}px`;
-    tt.style.top = `${top}px`;
+    return { left, top };
 }
 
 /**
- * Shows the tooltip in loading (shimmer) state.
- * @param {HTMLElement} anchorEl 
+ * Batched coordinate write + tracked rAF visibility reveal.
+ * @param {HTMLElement} tt
+ * @param {{left: number, top: number}} coords
  */
-export function showLoading(anchorEl) {
-    const tt = getOrCreateTooltip();
+function commitTooltipPlacementAndReveal(tt, coords) {
+    if (coords.left !== lastLeft) {
+        tt.style.left = `${coords.left}px`;
+        lastLeft = coords.left;
+    }
+    if (coords.top !== lastTop) {
+        tt.style.top = `${coords.top}px`;
+        lastTop = coords.top;
+    }
 
-    // Reset to loading state
-    const shimmer = tt.querySelector('.hover-tooltip__shimmer');
-    const content = tt.querySelector('.hover-tooltip__content');
-    const meta = tt.querySelector('.hover-tooltip__meta');
-    const textEl = tt.querySelector('.hover-tooltip__text');
-
-    if (shimmer) shimmer.classList.remove('hidden');
-    if (content) content.classList.add('hidden');
-    if (meta) meta.classList.add('hidden');
-    // Clear previous text so append() starts fresh for new stream
-    if (textEl) textEl.textContent = '';
-
-    positionTooltip(anchorEl);
-
-    // Clear any pending hide
-    if (hideTimerId) {
+    if (hideTimerId !== null) {
         clearTimeout(hideTimerId);
         hideTimerId = null;
     }
 
-    // Trigger show animation
-    requestAnimationFrame(() => {
-        tt.classList.add('visible');
+    cancelPendingShowRaf();
+    pendingShowRafId = requestAnimationFrame(() => {
+        pendingShowRafId = null;
+        if (tooltipEl === tt) {
+            tt.classList.add('visible');
+        }
     });
 }
 
 /**
- * Shows the tooltip with a completed summary.
+ * Shows the tooltip in loading (shimmer) state using a single read-then-write pass.
+ * @param {HTMLElement} anchorEl
+ */
+export function showLoading(anchorEl) {
+    // Phase 1: READ geometry before mutating DOM
+    const coords = measureTooltipCoords(anchorEl);
+
+    // Phase 2: WRITE all DOM mutations together
+    const tt = getOrCreateTooltip();
+    shimmerEl.classList.remove('hidden');
+    contentEl.classList.add('hidden');
+    metaEl.classList.add('hidden');
+    // Clear previous text so append() starts fresh for new stream
+    textEl.textContent = '';
+    isStreamRevealed = false;
+
+    commitTooltipPlacementAndReveal(tt, coords);
+}
+
+/**
+ * Shows the tooltip with a completed summary using a single read-then-write pass.
  * @param {string} summary - The summary text (may include emoji prefix)
  * @param {string} domain - The page domain for the meta line
- * @param {HTMLElement} anchorEl 
+ * @param {HTMLElement} anchorEl
  */
 export function showSummary(summary, domain, anchorEl) {
+    // Phase 1: READ geometry before mutating DOM
+    const coords = measureTooltipCoords(anchorEl);
+
+    // Phase 2: WRITE all DOM mutations together
     const tt = getOrCreateTooltip();
+    shimmerEl.classList.add('hidden');
+    contentEl.classList.remove('hidden');
+    textEl.textContent = summary;
+    isStreamRevealed = true;
 
-    const shimmer = tt.querySelector('.hover-tooltip__shimmer');
-    const content = tt.querySelector('.hover-tooltip__content');
-    const textEl = tt.querySelector('.hover-tooltip__text');
-    const meta = tt.querySelector('.hover-tooltip__meta');
-    const domainEl = tt.querySelector('.hover-tooltip__domain');
-
-    if (shimmer) shimmer.classList.add('hidden');
-    if (content) content.classList.remove('hidden');
-    if (textEl) textEl.textContent = summary;
-    if (domain && meta && domainEl) {
-        meta.classList.remove('hidden');
+    if (domain) {
+        metaEl.classList.remove('hidden');
         domainEl.textContent = domain;
+    } else {
+        metaEl.classList.add('hidden');
+        domainEl.textContent = '';
     }
 
-    positionTooltip(anchorEl);
-
-    // Ensure visible
-    requestAnimationFrame(() => {
-        tt.classList.add('visible');
-    });
+    commitTooltipPlacementAndReveal(tt, coords);
 }
 
 /**
  * Updates the tooltip text during streaming by appending a delta chunk.
- * Uses append() instead of textContent for better performance.
+ * Uses cached child refs and append() to avoid per-chunk querySelector & child rebuilds.
  * @param {string} chunk - A delta text chunk from the stream
  * @see https://developer.chrome.com/docs/ai/render-llm-responses
  */
 export function updateStreamChunk(chunk) {
-    if (!tooltipEl) return;
-    const shimmer = tooltipEl.querySelector('.hover-tooltip__shimmer');
-    const content = tooltipEl.querySelector('.hover-tooltip__content');
-    const textEl = tooltipEl.querySelector('.hover-tooltip__text');
+    if (!tooltipEl || !textEl) return;
+    if (!isStreamRevealed) {
+        shimmerEl.classList.add('hidden');
+        contentEl.classList.remove('hidden');
+        isStreamRevealed = true;
+    }
+    textEl.append(chunk);
+}
 
-    if (shimmer) shimmer.classList.add('hidden');
-    if (content) content.classList.remove('hidden');
-    // Best Practice: use append() to avoid removing and rebuilding all child nodes
-    if (textEl) textEl.append(chunk);
+/**
+ * Returns true if the tooltip is currently visible or has a pending show/hide timer.
+ * Used as an O(1) guard in passive scroll handlers.
+ * @returns {boolean}
+ */
+export function isHoverTooltipActive() {
+    return Boolean(
+        pendingShowRafId !== null ||
+        hideTimerId !== null ||
+        (tooltipEl && tooltipEl.classList.contains('visible'))
+    );
 }
 
 /**
@@ -168,7 +239,9 @@ export function updateStreamChunk(chunk) {
 export function hide() {
     if (isMouseInTooltip) return;
 
-    if (hideTimerId) {
+    cancelPendingShowRaf();
+
+    if (hideTimerId !== null) {
         clearTimeout(hideTimerId);
     }
 
@@ -181,10 +254,11 @@ export function hide() {
 }
 
 /**
- * Immediately hides the tooltip without delay.
+ * Immediately hides the tooltip without delay and cancels any pending reveal frame.
  */
 export function hideImmediately() {
-    if (hideTimerId) {
+    cancelPendingShowRaf();
+    if (hideTimerId !== null) {
         clearTimeout(hideTimerId);
         hideTimerId = null;
     }
