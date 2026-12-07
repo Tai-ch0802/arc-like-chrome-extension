@@ -24,6 +24,7 @@ import { initArchiveSection } from './modules/ui/archiveRenderer.js';
 import { initDriveSyncBadge } from './modules/ui/driveSyncBadge.js';
 import { initSearchHistory, recordSearchQuery } from './modules/searchHistoryStore.js';
 import { initPinnedWindows } from './modules/window/pinnedWindowStore.js';
+import { createTabUpdateScheduler } from './modules/ui/tab/tabUpdateScheduler.js';
 
 // --- Spotlight 轉送動作處理 ---
 
@@ -52,15 +53,21 @@ const PANEL_ACTION_HANDLERS = {
     },
 };
 
-// 本 panel 所屬視窗 id:消費轉送動作與搜尋豁免過濾前必須先知道「我是誰」(定址守門用)。
+// 本 panel 所屬視窗 id 與無痕屬性快取:消費轉送動作、搜尋豁免過濾與單視窗局部刷新守門用。
 let resolvedMyWindowId = null;
+let resolvedMyWindowIncognito = false;
+let hasRenderedOtherWindowsOnce = false;
 let myWindowIdPromise = null;
 function getMyWindowId() {
     if (!myWindowIdPromise) {
-        myWindowIdPromise = chrome.windows.getCurrent()
+        myWindowIdPromise = api.getCurrentWindow()
             .then(w => {
-                resolvedMyWindowId = w && typeof w.id === 'number' ? w.id : null;
-                return resolvedMyWindowId;
+                if (w && typeof w.id === 'number') {
+                    resolvedMyWindowId = w.id;
+                    resolvedMyWindowIncognito = Boolean(w.incognito);
+                    return resolvedMyWindowId;
+                }
+                return null;
             })
             .catch(() => null);
     }
@@ -130,33 +137,95 @@ async function handleAddToGroupClick(tabId) {
     }
 }
 
-async function updateTabList() {
-    const [groups, tabs, currentWindow, allWindows, allGroups] = await Promise.all([
-        api.getTabGroupsInCurrentWindow(),
-        api.getTabsInCurrentWindow(),
-        api.getCurrentWindow(),
-        api.getAllWindowsWithTabs(),
-        api.getAllTabGroups()
-    ]);
-    resolvedMyWindowId = currentWindow.id;
-    ui.renderTabsAndGroups(tabs, groups, { onAddToGroupClick: handleAddToGroupClick });
-    ui.renderOtherWindowsSection(allWindows, currentWindow.id, allGroups, {
-        currentWindowIncognito: Boolean(currentWindow.incognito),
-    });
-    // 觸發搜尋以套用當前的過濾狀態
-    search.handleSearch();
-    dragDrop.initializeTabSortable(updateTabList);
+async function performTabListUpdate({ includeOtherWindows = true } = {}) {
+    try {
+        const fetchOtherWindows = includeOtherWindows
+            || !hasRenderedOtherWindowsOnce
+            || resolvedMyWindowId === null;
+
+        if (fetchOtherWindows) {
+            if (resolvedMyWindowId === null) {
+                const [groups, tabs, currentWindow, allWindows, allGroups] = await Promise.all([
+                    api.getTabGroupsInCurrentWindow(),
+                    api.getTabsInCurrentWindow(),
+                    api.getCurrentWindow(),
+                    api.getAllWindowsWithTabs(),
+                    api.getAllTabGroups()
+                ]);
+                resolvedMyWindowId = currentWindow.id;
+                resolvedMyWindowIncognito = Boolean(currentWindow.incognito);
+                hasRenderedOtherWindowsOnce = true;
+                ui.renderTabsAndGroups(tabs, groups, { onAddToGroupClick: handleAddToGroupClick });
+                ui.renderOtherWindowsSection(allWindows, resolvedMyWindowId, allGroups, {
+                    currentWindowIncognito: resolvedMyWindowIncognito,
+                });
+            } else {
+                const [groups, tabs, allWindows, allGroups] = await Promise.all([
+                    api.getTabGroupsInCurrentWindow(),
+                    api.getTabsInCurrentWindow(),
+                    api.getAllWindowsWithTabs(),
+                    api.getAllTabGroups()
+                ]);
+                hasRenderedOtherWindowsOnce = true;
+                ui.renderTabsAndGroups(tabs, groups, { onAddToGroupClick: handleAddToGroupClick });
+                ui.renderOtherWindowsSection(allWindows, resolvedMyWindowId, allGroups, {
+                    currentWindowIncognito: resolvedMyWindowIncognito,
+                });
+            }
+        } else {
+            const [groups, tabs] = await Promise.all([
+                api.getTabGroupsInCurrentWindow(),
+                api.getTabsInCurrentWindow(),
+            ]);
+            ui.renderTabsAndGroups(tabs, groups, { onAddToGroupClick: handleAddToGroupClick });
+        }
+
+        // 觸發搜尋以套用當前的過濾狀態
+        search.handleSearch();
+        dragDrop.initializeTabSortable(updateTabList);
+    } catch (err) {
+        console.error('[sidepanel] updateTabList failed:', err);
+    }
 }
 
-async function refreshBookmarks() {
+const tabUpdateScheduler = createTabUpdateScheduler(performTabListUpdate);
+
+function updateTabList(options) {
+    return tabUpdateScheduler.schedule(options);
+}
+
+let bookmarkRefreshInFlight = null;
+let bookmarkRefreshQueued = false;
+
+async function performBookmarkRefresh() {
     const tree = await api.getBookmarkTree();
     if (tree[0] && tree[0].children) {
-        ui.bookmarkListContainer.innerHTML = '';
+        // Note: bookmarkRenderer reconciles container children in place (reconcileDOM /
+        // keyed cache), so clearing innerHTML here is avoided to keep live DOM nodes,
+        // scroll position, focus, and Sortable container bindings intact.
         ui.renderBookmarks(tree[0].children, ui.bookmarkListContainer, '1', refreshBookmarks);
         // 觸發搜尋以套用當前的過濾狀態
         search.handleSearch();
         dragDrop.initializeBookmarkSortable(refreshBookmarks, updateTabList);
     }
+}
+
+function refreshBookmarks() {
+    if (bookmarkRefreshInFlight) {
+        bookmarkRefreshQueued = true;
+        return bookmarkRefreshInFlight;
+    }
+    bookmarkRefreshInFlight = (async () => {
+        try {
+            do {
+                bookmarkRefreshQueued = false;
+                await performBookmarkRefresh();
+            } while (bookmarkRefreshQueued);
+        } finally {
+            bookmarkRefreshInFlight = null;
+        }
+    })();
+    return bookmarkRefreshInFlight;
 }
 
 async function refreshReadingList() {
@@ -292,7 +361,7 @@ async function initialize() {
     // Workspace cache must be loaded BEFORE the first updateTabList(): the
     // Other Windows section titles windows by their bound workspace's name.
     await workspaceManager.initWorkspaces();
-    await updateTabList();
+    await updateTabList({ immediate: true, includeOtherWindows: true });
 
     refreshBookmarks();
     refreshReadingList();
@@ -389,52 +458,112 @@ async function initialize() {
 
 function addEventListeners() {
     // --- 事件監聽 ---
-    // Debounced functions to prevent excessive calls during rapid events
-    const debouncedUpdateTabList = debounce(updateTabList, 250);
+    // Debounced functions for bookmark & cross-window background updates
     const debouncedRefreshBookmarks = debounce(refreshBookmarks, 250);
     const debouncedBuildBookmarkCache = debounce(state.buildBookmarkCache, 250);
+    const debouncedOtherWindowTabUpdate = debounce(() => {
+        updateTabList({ includeOtherWindows: true });
+    }, 120);
+
+    const isMyWindow = (windowId) => (
+        resolvedMyWindowId !== null && typeof windowId === 'number' && windowId === resolvedMyWindowId
+    );
 
     chrome.tabs.onCreated.addListener((tab) => {
         // `tabs.onCreated` fires across ALL windows; only exempt tabs opened in
         // THIS sidepanel's window so unrelated tabs in Other Windows stay filtered (PR #266 review #6a).
-        if (tab && typeof tab.id === 'number' && resolvedMyWindowId !== null && tab.windowId === resolvedMyWindowId) {
+        const inMyWindow = Boolean(tab && isMyWindow(tab.windowId));
+        if (inMyWindow && typeof tab.id === 'number') {
             search.notifyTabCreatedDuringSearch(tab.id);
         }
-        updateTabList();
+        updateTabList({ includeOtherWindows: !inMyWindow });
     });
-    chrome.tabs.onActivated.addListener(updateTabList);
-    chrome.tabs.onMoved.addListener(updateTabList);
-    chrome.tabs.onAttached.addListener(updateTabList);
-    chrome.tabs.onDetached.addListener(updateTabList);
 
-    // onRemoved can fire rapidly when closing multiple tabs
-    chrome.tabs.onRemoved.addListener(async (tabId) => {
+    chrome.tabs.onActivated.addListener((activeInfo) => {
+        if (activeInfo && isMyWindow(activeInfo.windowId)) {
+            // Instant O(1) synchronous visual feedback before async Chrome IPC settles
+            ui.applyActiveTabFast(activeInfo.tabId);
+            updateTabList({ includeOtherWindows: false });
+        } else if (resolvedMyWindowId === null) {
+            updateTabList({ includeOtherWindows: true });
+        } else if (activeInfo && typeof activeInfo.tabId === 'number') {
+            // Other-window activation does not change Other Windows DOM; keep cached metadata coherent
+            const otherCache = ui.getOtherTabCache();
+            if (otherCache.has(activeInfo.tabId)) {
+                for (const t of otherCache.values()) {
+                    if (t.windowId === activeInfo.windowId) {
+                        t.active = (t.id === activeInfo.tabId);
+                    }
+                }
+            }
+        }
+    });
+
+    chrome.tabs.onMoved.addListener((_tabId, moveInfo) => {
+        const inMyWindow = Boolean(moveInfo && isMyWindow(moveInfo.windowId));
+        updateTabList({ includeOtherWindows: !inMyWindow });
+    });
+
+    chrome.tabs.onAttached.addListener(() => updateTabList({ includeOtherWindows: true }));
+    chrome.tabs.onDetached.addListener(() => updateTabList({ includeOtherWindows: true }));
+
+    // onRemoved can fire rapidly when closing multiple tabs; frame coalescing batches bursts cleanly
+    chrome.tabs.onRemoved.addListener(async (tabId, removeInfo) => {
         search.notifyTabRemoved(tabId);
-        await state.removeLinkedTabByTabId(tabId);
         hoverSummarize.removeFromCache(tabId); // Clean up hover summarize cache
-        debouncedUpdateTabList();
-        debouncedRefreshBookmarks(); // Refresh bookmarks to update icon state
+        const inMyWindow = Boolean(
+            removeInfo && isMyWindow(removeInfo.windowId) && !removeInfo.isWindowClosing
+        );
+        updateTabList({ includeOtherWindows: !inMyWindow });
+
+        const removedLink = await state.removeLinkedTabByTabId(tabId);
+        if (removedLink) {
+            debouncedRefreshBookmarks(); // Only rebuild bookmarks when a linked tab was actually unlinked
+        }
     });
 
     // onUpdated fires frequently during page loads (title, favicon, loading status changes)
-    chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
-        if (changeInfo.url) {
+    chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+        if (changeInfo && changeInfo.url) {
             hoverSummarize.invalidateCache(tabId); // Clear stale summary on URL change
+            debouncedRefreshBookmarks(); // Only refresh bookmarks on URL navigation, not loading/title/favicon/audio ticks
         }
-        debouncedUpdateTabList();
-        debouncedRefreshBookmarks(); // Refresh bookmarks to update icon state
+
+        // Skip intermediate loading-only ticks where no sidebar-visible property changed
+        if (changeInfo
+            && changeInfo.title === undefined
+            && changeInfo.url === undefined
+            && changeInfo.favIconUrl === undefined
+            && changeInfo.audible === undefined
+            && changeInfo.mutedInfo === undefined
+            && changeInfo.pinned === undefined
+            && changeInfo.groupId === undefined
+            && changeInfo.splitViewId === undefined
+            && changeInfo.status === 'loading') {
+            return;
+        }
+
+        if (tab && isMyWindow(tab.windowId)) {
+            updateTabList({ includeOtherWindows: false });
+        } else {
+            debouncedOtherWindowTabUpdate();
+        }
     });
 
-    chrome.tabGroups.onCreated.addListener(updateTabList);
-    chrome.tabGroups.onUpdated.addListener(updateTabList);
-    chrome.tabGroups.onRemoved.addListener(updateTabList);
-    chrome.tabGroups.onMoved.addListener(updateTabList);
+    const handleTabGroupEvent = (group) => {
+        const inMyWindow = Boolean(group && isMyWindow(group.windowId));
+        updateTabList({ includeOtherWindows: !inMyWindow });
+    };
+    chrome.tabGroups.onCreated.addListener(handleTabGroupEvent);
+    chrome.tabGroups.onUpdated.addListener(handleTabGroupEvent);
+    chrome.tabGroups.onRemoved.addListener(handleTabGroupEvent);
+    chrome.tabGroups.onMoved.addListener(handleTabGroupEvent);
 
     // Window events for other windows section
-    chrome.windows.onCreated.addListener(updateTabList);
+    chrome.windows.onCreated.addListener(() => updateTabList({ includeOtherWindows: true }));
     chrome.windows.onRemoved.addListener(async (windowId) => {
         await state.removeWindowName(windowId);
-        updateTabList();
+        updateTabList({ includeOtherWindows: true });
     });
 
     // Bookmark events - use debounced versions as they can fire rapidly during import/batch operations
