@@ -10,9 +10,16 @@ import { renderIconEl, hasIcon } from '../icons.js';
 import { recordSearchQuery } from '../searchHistoryStore.js';
 import { initSearchHistoryBar } from '../ui/searchHistoryUI.js';
 
-const IS_MAC_PLATFORM = typeof navigator !== 'undefined'
-    && /Mac|iPod|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
-const SHORTCUT_PREFIX = IS_MAC_PLATFORM ? '⌘' : 'Alt+';
+export function isMacPlatform(nav = globalThis.navigator) {
+    if (!nav) return false;
+    const platform = nav.userAgentData?.platform || nav.platform || '';
+    if (platform) {
+        return /Mac|iPhone|iPad|iPod/i.test(platform);
+    }
+    return /Mac|iPhone|iPad|iPod|darwin/i.test(nav.userAgent || '');
+}
+
+const SHORTCUT_PREFIX = isMacPlatform() ? '⌘' : 'Alt+';
 
 let inputEl = null;
 let resultsEl = null;
@@ -172,12 +179,13 @@ function handleEscapeKeydown(e) {
 }
 
 function handleInputKeydown(e) {
-    if (e.key === 'ArrowDown' || (e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'n')) {
+    const isMacCtrlNav = e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && isMacPlatform();
+    if (e.key === 'ArrowDown' || (isMacCtrlNav && e.key === 'n')) {
         e.preventDefault();
         moveActive(1);
         return;
     }
-    if (e.key === 'ArrowUp' || (e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'p')) {
+    if (e.key === 'ArrowUp' || (isMacCtrlNav && e.key === 'p')) {
         e.preventDefault();
         moveActive(-1);
         return;
@@ -370,13 +378,17 @@ function getOrUpdateRow(item, index) {
                 if (!rec.subtitleEl) {
                     rec.subtitleEl = document.createElement('div');
                     rec.subtitleEl.className = 'cmd-palette-subtitle';
-                    rec.metaEl.appendChild(rec.subtitleEl);
                 }
                 rec.subtitleEl.textContent = resolvedSubtitle;
+                if (rec.subtitleEl.parentNode !== rec.metaEl) {
+                    rec.metaEl.appendChild(rec.subtitleEl);
+                }
             } else if (rec.subtitleEl && rec.subtitleEl.parentNode) {
                 rec.subtitleEl.remove();
             }
             rec.subtitleText = resolvedSubtitle;
+        } else if (resolvedSubtitle && rec.subtitleEl && rec.subtitleEl.parentNode !== rec.metaEl) {
+            rec.metaEl.appendChild(rec.subtitleEl);
         }
         if (rec.shortcutEl.textContent !== baseShortcut) {
             rec.shortcutEl.textContent = baseShortcut;

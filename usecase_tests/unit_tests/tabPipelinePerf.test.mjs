@@ -489,6 +489,41 @@ describe('tabRenderer & splitViewRenderer — keyed DOM reuse, click & focus sta
         expect(el1.hasAttribute('title')).toBe(false);
         expect(el1.dataset.hoverNativeTitle).toBe('Solo Updated\nhttps://a.test/new');
     });
+
+    it('retries mid-load failed favicon once when status reaches complete without infinite retry loops', () => {
+        const iconUrl = 'https://docs.example.com/icon.png';
+        tabRenderer.renderTabsAndGroups([
+            { id: 77, windowId: 1, groupId: -1, status: 'loading', title: 'Loading...', url: 'https://docs.example.com', favIconUrl: iconUrl, active: true },
+        ], [], {});
+
+        const tabEl = tabRenderer.getTabElementsCache().get(77);
+        const img = tabEl.querySelector('.tab-favicon');
+        expect(img.getAttribute('src')).toBe(iconUrl);
+
+        // Transient failure during loading -> fallback icon
+        img.dispatchEvent(new Event('error'));
+        expect(img.getAttribute('src')).toBe('icons/fallback-favicon.svg');
+
+        // Re-render at status: 'complete' with identical favIconUrl -> clears src and retries once
+        const removeAttrSpy = jest.spyOn(img, 'removeAttribute');
+        tabRenderer.renderTabsAndGroups([
+            { id: 77, windowId: 1, groupId: -1, status: 'complete', title: 'Docs Ready', url: 'https://docs.example.com', favIconUrl: iconUrl, active: true },
+        ], [], {});
+        expect(removeAttrSpy).toHaveBeenCalledWith('src');
+        expect(img.getAttribute('src')).toBe(iconUrl);
+
+        // Permanent 404 at status: 'complete' -> subsequent 'complete' updates must NOT retry
+        img.dispatchEvent(new Event('error'));
+        expect(img.getAttribute('src')).toBe('icons/fallback-favicon.svg');
+        removeAttrSpy.mockClear();
+
+        tabRenderer.renderTabsAndGroups([
+            { id: 77, windowId: 1, groupId: -1, status: 'complete', title: 'Docs Ready (2)', url: 'https://docs.example.com', favIconUrl: iconUrl, active: true },
+        ], [], {});
+        expect(removeAttrSpy).not.toHaveBeenCalled();
+        expect(img.getAttribute('src')).toBe('icons/fallback-favicon.svg');
+        removeAttrSpy.mockRestore();
+    });
 });
 
 describe('otherWindowRenderer — keyed multi-window reconciliation & live delegated state', () => {

@@ -340,6 +340,7 @@ function updateTabElement(tabItem, tab, groupingAvailable = state.isTabGroupingA
     const rawTitle = tab.title ?? '';
     const rawUrl = tab.url ?? '';
     const rawFavIcon = tab.favIconUrl ?? '';
+    const rawStatus = tab.status ?? '';
     const winId = tab.windowId;
     const newGroupId = tab.groupId > 0 ? tab.groupId : -1;
 
@@ -446,12 +447,41 @@ function updateTabElement(tabItem, tab, groupingAvailable = state.isTabGroupingA
         }
     }
 
+    st.status = rawStatus;
     if (st.favIconUrl !== rawFavIcon) {
         const prevSrc = resolveFaviconSrc(st.favIconUrl);
         const nextSrc = resolveFaviconSrc(rawFavIcon);
+        const wasFailed = st.faviconFailed;
         st.favIconUrl = rawFavIcon;
-        if (prevSrc !== nextSrc || st.faviconErrored) {
-            st.faviconErrored = false;
+        st.faviconFailed = false;
+        st.faviconFailedAtComplete = false;
+        st.faviconRetriedAtComplete = false;
+        if (prevSrc !== nextSrc || wasFailed) {
+            if (wasFailed) {
+                refs.favicon.removeAttribute('src');
+            }
+            refs.favicon.src = nextSrc;
+        }
+    } else if (urlChanged && st.faviconFailed) {
+        const nextSrc = resolveFaviconSrc(rawFavIcon);
+        st.faviconFailed = false;
+        st.faviconFailedAtComplete = false;
+        st.faviconRetriedAtComplete = rawStatus === 'complete';
+        if (nextSrc !== FALLBACK_FAVICON) {
+            refs.favicon.removeAttribute('src');
+            refs.favicon.src = nextSrc;
+        }
+    } else if (
+        st.faviconFailed
+        && !st.faviconFailedAtComplete
+        && !st.faviconRetriedAtComplete
+        && rawStatus === 'complete'
+    ) {
+        const nextSrc = resolveFaviconSrc(rawFavIcon);
+        if (nextSrc !== FALLBACK_FAVICON) {
+            st.faviconFailed = false;
+            st.faviconRetriedAtComplete = true;
+            refs.favicon.removeAttribute('src');
             refs.favicon.src = nextSrc;
         }
     }
@@ -484,11 +514,13 @@ function createGroupHeaderElement(group, hasPlayingChild) {
     const title = colorDot.nextElementSibling;
     const audioBadge = title.nextElementSibling;
 
+    const hasPlayingStr = hasPlayingChild ? 'true' : 'false';
     groupHeader._groupId = group.id;
     groupHeader.setAttribute('data-group-id', String(group.id));
     groupHeader.setAttribute('aria-expanded', (!isCollapsed).toString());
     groupHeader.setAttribute('data-collapsed', isCollapsed ? 'true' : 'false');
-    groupHeader.setAttribute('data-has-playing-child', hasPlayingChild ? 'true' : 'false');
+    groupHeader.setAttribute('data-has-playing', hasPlayingStr);
+    groupHeader.setAttribute('data-has-playing-child', hasPlayingStr);
     groupHeader.title = groupTitle;
 
     if (isCollapsed) {
@@ -514,25 +546,37 @@ function createGroupHeaderElement(group, hasPlayingChild) {
     return groupHeader;
 }
 
-function updateGroupHeaderElement(header, group, hasPlayingChild = false) {
+function updateGroupHeaderElement(header, group, hasPlayingChild = false, groupContent = null) {
     const st = header._state;
     const refs = header._refs;
     const isCollapsed = Boolean(group.collapsed);
     const hasPlaying = Boolean(hasPlayingChild);
+    const hasPlayingStr = hasPlaying ? 'true' : 'false';
     const groupTitle = group.title ?? '';
     const groupColor = group.color ?? '';
+    const contentEl = groupContent || header.nextElementSibling;
+    const effectiveCollapsed = contentEl ? contentEl.style.display === 'none' : isCollapsed;
+    const shouldHideBadge = !(effectiveCollapsed && hasPlaying);
 
     if (!st || !refs) {
-        const wasCollapsed = header.dataset.collapsed === 'true';
-        if (isCollapsed !== wasCollapsed) {
-            header.setAttribute('aria-expanded', (!isCollapsed).toString());
-            header.dataset.collapsed = isCollapsed ? 'true' : 'false';
-            const arrow = header.querySelector('.tab-group-arrow');
-            if (arrow) arrow.classList.toggle('is-collapsed', isCollapsed);
+        const desiredExpanded = (!isCollapsed).toString();
+        const desiredCollapsedAttr = isCollapsed ? 'true' : 'false';
+        if (header.getAttribute('aria-expanded') !== desiredExpanded) {
+            header.setAttribute('aria-expanded', desiredExpanded);
         }
-        header.dataset.hasPlayingChild = hasPlaying ? 'true' : 'false';
+        if (header.dataset.collapsed !== desiredCollapsedAttr) {
+            header.dataset.collapsed = desiredCollapsedAttr;
+        }
+        const arrow = header.querySelector('.tab-group-arrow');
+        if (arrow && arrow.classList.contains('is-collapsed') !== isCollapsed) {
+            arrow.classList.toggle('is-collapsed', isCollapsed);
+        }
+        header.dataset.hasPlaying = hasPlayingStr;
+        header.dataset.hasPlayingChild = hasPlayingStr;
         const audioBadge = header.querySelector('.group-audio-indicator');
-        if (audioBadge) audioBadge.classList.toggle('hidden', !(isCollapsed && hasPlaying));
+        if (audioBadge && audioBadge.classList.contains('hidden') !== shouldHideBadge) {
+            audioBadge.classList.toggle('hidden', shouldHideBadge);
+        }
         if (header.title !== groupTitle) header.title = groupTitle;
         const titleSpan = header.querySelector('.tab-group-title');
         if (titleSpan && titleSpan.textContent !== groupTitle) titleSpan.textContent = groupTitle;
@@ -546,20 +590,32 @@ function updateGroupHeaderElement(header, group, hasPlayingChild = false) {
         return;
     }
 
-    const collapsedChanged = st.collapsed !== isCollapsed;
-    if (collapsedChanged) {
+    const desiredExpanded = (!isCollapsed).toString();
+    const desiredCollapsedAttr = isCollapsed ? 'true' : 'false';
+    if (st.collapsed !== isCollapsed) {
         st.collapsed = isCollapsed;
-        header.setAttribute('aria-expanded', (!isCollapsed).toString());
-        header.setAttribute('data-collapsed', isCollapsed ? 'true' : 'false');
+    }
+    if (header.getAttribute('aria-expanded') !== desiredExpanded) {
+        header.setAttribute('aria-expanded', desiredExpanded);
+    }
+    if (header.getAttribute('data-collapsed') !== desiredCollapsedAttr) {
+        header.setAttribute('data-collapsed', desiredCollapsedAttr);
+    }
+    if (refs.arrow.classList.contains('is-collapsed') !== isCollapsed) {
         refs.arrow.classList.toggle('is-collapsed', isCollapsed);
     }
 
-    if (st.hasPlaying !== hasPlaying || collapsedChanged) {
-        if (st.hasPlaying !== hasPlaying) {
-            st.hasPlaying = hasPlaying;
-            header.setAttribute('data-has-playing-child', hasPlaying ? 'true' : 'false');
-        }
-        refs.audioBadge.classList.toggle('hidden', !(isCollapsed && hasPlaying));
+    if (st.hasPlaying !== hasPlaying) {
+        st.hasPlaying = hasPlaying;
+        header.setAttribute('data-has-playing', hasPlayingStr);
+        header.setAttribute('data-has-playing-child', hasPlayingStr);
+    } else if (header.getAttribute('data-has-playing') !== hasPlayingStr) {
+        header.setAttribute('data-has-playing', hasPlayingStr);
+        header.setAttribute('data-has-playing-child', hasPlayingStr);
+    }
+
+    if (refs.audioBadge.classList.contains('hidden') !== shouldHideBadge) {
+        refs.audioBadge.classList.toggle('hidden', shouldHideBadge);
     }
 
     if (st.title !== groupTitle) {
@@ -583,6 +639,7 @@ export function createTabElement(tab, { onAddToGroupClick } = {}) {
     const rawTitle = tab.title ?? '';
     const rawUrl = tab.url ?? '';
     const rawFavIcon = tab.favIconUrl ?? '';
+    const rawStatus = tab.status ?? '';
     const groupId = tab.groupId > 0 ? tab.groupId : -1;
 
     const tabItem = getTabRowPrototype(groupingAvailable).cloneNode(true);
@@ -627,8 +684,11 @@ export function createTabElement(tab, { onAddToGroupClick } = {}) {
         active: isActive,
         title: rawTitle,
         url: rawUrl,
+        status: rawStatus,
         favIconUrl: rawFavIcon,
-        faviconErrored: false,
+        faviconFailed: false,
+        faviconFailedAtComplete: false,
+        faviconRetriedAtComplete: false,
         windowId: tab.windowId,
         groupId,
         inSplit: false,
@@ -636,7 +696,9 @@ export function createTabElement(tab, { onAddToGroupClick } = {}) {
     };
 
     favicon.onerror = () => {
-        stateObj.faviconErrored = true;
+        if (favicon.getAttribute('src') === FALLBACK_FAVICON) return;
+        stateObj.faviconFailed = true;
+        stateObj.faviconFailedAtComplete = stateObj.status === 'complete';
         favicon.src = FALLBACK_FAVICON;
     };
 
@@ -755,16 +817,6 @@ export function renderTabsAndGroups(tabs, groups = [], { onAddToGroupClick } = {
                 const tabsInThisGroup = tabsByGroup ? (tabsByGroup.get(group.id) || []) : [];
                 const groupHasPlaying = hasPlayingAudio(tabsInThisGroup);
 
-                if (groupHeader) {
-                    updateGroupHeaderElement(groupHeader, group, groupHasPlaying);
-                } else {
-                    groupHeader = createGroupHeaderElement(group, groupHasPlaying);
-                    groupHeaderElementsCache.set(group.id, groupHeader);
-                }
-                groupHeader._seenGen = renderGen;
-                seenGroupCount++;
-                topLevelChildren.push(groupHeader);
-
                 let groupContent = groupContentElementsCache.get(group.id);
                 const isCollapsed = Boolean(group.collapsed);
                 const desiredDisplay = isCollapsed ? 'none' : 'block';
@@ -779,6 +831,16 @@ export function renderTabsAndGroups(tabs, groups = [], { onAddToGroupClick } = {
                     if (groupContent._state) groupContent._state.collapsed = isCollapsed;
                 }
                 groupContent._seenGen = renderGen;
+
+                if (groupHeader) {
+                    updateGroupHeaderElement(groupHeader, group, groupHasPlaying, groupContent);
+                } else {
+                    groupHeader = createGroupHeaderElement(group, groupHasPlaying);
+                    groupHeaderElementsCache.set(group.id, groupHeader);
+                }
+                groupHeader._seenGen = renderGen;
+                seenGroupCount++;
+                topLevelChildren.push(groupHeader);
 
                 const groupChildren = new Array(tabsInThisGroup.length);
                 for (let j = 0; j < tabsInThisGroup.length; j++) {
@@ -823,17 +885,6 @@ export function renderTabsAndGroups(tabs, groups = [], { onAddToGroupClick } = {
                 const tabsInThisGroup = tabsByGroup ? (tabsByGroup.get(group.id) || []) : [];
                 const groupHasPlaying = hasPlayingAudio(tabsInThisGroup);
 
-                let groupHeader = groupHeaderElementsCache.get(group.id);
-                if (groupHeader) {
-                    updateGroupHeaderElement(groupHeader, group, groupHasPlaying);
-                } else {
-                    groupHeader = createGroupHeaderElement(group, groupHasPlaying);
-                    groupHeaderElementsCache.set(group.id, groupHeader);
-                }
-                groupHeader._seenGen = renderGen;
-                seenGroupCount++;
-                topLevelChildren.push(groupHeader);
-
                 let groupContent = groupContentElementsCache.get(group.id);
                 const isCollapsed = Boolean(group.collapsed);
                 const desiredDisplay = isCollapsed ? 'none' : 'block';
@@ -848,6 +899,17 @@ export function renderTabsAndGroups(tabs, groups = [], { onAddToGroupClick } = {
                     if (groupContent._state) groupContent._state.collapsed = isCollapsed;
                 }
                 groupContent._seenGen = renderGen;
+
+                let groupHeader = groupHeaderElementsCache.get(group.id);
+                if (groupHeader) {
+                    updateGroupHeaderElement(groupHeader, group, groupHasPlaying, groupContent);
+                } else {
+                    groupHeader = createGroupHeaderElement(group, groupHasPlaying);
+                    groupHeaderElementsCache.set(group.id, groupHeader);
+                }
+                groupHeader._seenGen = renderGen;
+                seenGroupCount++;
+                topLevelChildren.push(groupHeader);
 
                 const groupChildren = [];
                 for (let j = 0; j < tabsInThisGroup.length; j++) {
