@@ -265,17 +265,21 @@ function toggleWindowFolder(folderItem) {
     const folderContent = refs ? refs.content : folderItem.nextElementSibling;
     if (!folderContent) return;
 
-    const isExpanded = folderContent.style.display !== 'none';
-    const nextExpanded = !isExpanded;
+    const wasExpanded = folderContent.style.display !== 'none';
+    const nextExpanded = !wasExpanded;
+    const nextCollapsed = !nextExpanded;
     folderContent.style.display = nextExpanded ? 'block' : 'none';
 
     const icon = refs ? refs.icon : folderItem.querySelector('.window-icon');
-    if (icon) icon.classList.toggle('is-collapsed', !nextExpanded);
+    if (icon) icon.classList.toggle('is-collapsed', nextCollapsed);
 
     const audioBadge = refs ? refs.audioBadge : folderItem.querySelector('.group-audio-indicator');
     if (audioBadge) {
-        const hasPlaying = Boolean(st && st.hasPlaying);
-        audioBadge.classList.toggle('hidden', !(isExpanded && hasPlaying));
+        const hasPlaying = st ? Boolean(st.hasPlaying) : (folderItem.dataset.hasPlaying === 'true');
+        const shouldHideBadge = !(nextCollapsed && hasPlaying);
+        if (audioBadge.classList.contains('hidden') !== shouldHideBadge) {
+            audioBadge.classList.toggle('hidden', shouldHideBadge);
+        }
     }
     folderItem.setAttribute('aria-expanded', String(nextExpanded));
 }
@@ -288,17 +292,20 @@ function toggleOtherGroupHeader(groupHeader) {
 
     const isCollapsed = groupContent.style.display === 'none';
     const nextCollapsed = !isCollapsed;
-    groupContent.style.display = isCollapsed ? 'block' : 'none';
+    groupContent.style.display = nextCollapsed ? 'none' : 'block';
 
     const arrow = refs ? refs.arrow : groupHeader.querySelector('.tab-group-arrow');
     if (arrow) arrow.classList.toggle('is-collapsed', nextCollapsed);
 
     const audioBadge = refs ? refs.audioBadge : groupHeader.querySelector('.group-audio-indicator');
     if (audioBadge) {
-        const hasPlaying = Boolean(st && st.hasPlaying);
-        audioBadge.classList.toggle('hidden', !(nextCollapsed && hasPlaying));
+        const hasPlaying = st ? Boolean(st.hasPlaying) : (groupHeader.dataset.hasPlaying === 'true');
+        const shouldHideBadge = !(nextCollapsed && hasPlaying);
+        if (audioBadge.classList.contains('hidden') !== shouldHideBadge) {
+            audioBadge.classList.toggle('hidden', shouldHideBadge);
+        }
     }
-    groupHeader.setAttribute('aria-expanded', isCollapsed.toString());
+    groupHeader.setAttribute('aria-expanded', (!nextCollapsed).toString());
     groupHeader.dataset.collapsed = nextCollapsed ? 'true' : 'false';
     if (st) st.collapsed = nextCollapsed;
 }
@@ -443,6 +450,7 @@ function createOtherWindowTabElement(tab) {
     const rawTitle = tab.title ?? '';
     const rawUrl = tab.url ?? '';
     const rawFavIcon = tab.favIconUrl ?? '';
+    const rawStatus = tab.status ?? '';
     const groupId = tab.groupId > 0 ? tab.groupId : -1;
 
     const tabItem = getOtherTabPrototype().cloneNode(true);
@@ -469,14 +477,19 @@ function createOtherWindowTabElement(tab) {
     const stateObj = {
         title: rawTitle,
         url: rawUrl,
+        status: rawStatus,
         favIconUrl: rawFavIcon,
-        faviconErrored: false,
+        faviconFailed: false,
+        faviconFailedAtComplete: false,
+        faviconRetriedAtComplete: false,
         windowId: tab.windowId,
         groupId,
     };
 
     favicon.onerror = () => {
-        stateObj.faviconErrored = true;
+        if (favicon.getAttribute('src') === FALLBACK_FAVICON) return;
+        stateObj.faviconFailed = true;
+        stateObj.faviconFailedAtComplete = stateObj.status === 'complete';
         favicon.src = FALLBACK_FAVICON;
     };
 
@@ -506,6 +519,7 @@ function updateOtherWindowTabElement(tabItem, tab) {
     const rawTitle = tab.title ?? '';
     const rawUrl = tab.url ?? '';
     const rawFavIcon = tab.favIconUrl ?? '';
+    const rawStatus = tab.status ?? '';
     const winId = tab.windowId;
     const newGroupId = tab.groupId > 0 ? tab.groupId : -1;
 
@@ -551,12 +565,41 @@ function updateOtherWindowTabElement(tabItem, tab) {
         }
     }
 
+    st.status = rawStatus;
     if (st.favIconUrl !== rawFavIcon) {
         const prevSrc = resolveFaviconSrc(st.favIconUrl);
         const nextSrc = resolveFaviconSrc(rawFavIcon);
+        const wasFailed = st.faviconFailed;
         st.favIconUrl = rawFavIcon;
-        if (prevSrc !== nextSrc || st.faviconErrored) {
-            st.faviconErrored = false;
+        st.faviconFailed = false;
+        st.faviconFailedAtComplete = false;
+        st.faviconRetriedAtComplete = false;
+        if (prevSrc !== nextSrc || wasFailed) {
+            if (wasFailed) {
+                refs.favicon.removeAttribute('src');
+            }
+            refs.favicon.src = nextSrc;
+        }
+    } else if (urlChanged && st.faviconFailed) {
+        const nextSrc = resolveFaviconSrc(rawFavIcon);
+        st.faviconFailed = false;
+        st.faviconFailedAtComplete = false;
+        st.faviconRetriedAtComplete = rawStatus === 'complete';
+        if (nextSrc !== FALLBACK_FAVICON) {
+            refs.favicon.removeAttribute('src');
+            refs.favicon.src = nextSrc;
+        }
+    } else if (
+        st.faviconFailed
+        && !st.faviconFailedAtComplete
+        && !st.faviconRetriedAtComplete
+        && rawStatus === 'complete'
+    ) {
+        const nextSrc = resolveFaviconSrc(rawFavIcon);
+        if (nextSrc !== FALLBACK_FAVICON) {
+            st.faviconFailed = false;
+            st.faviconRetriedAtComplete = true;
+            refs.favicon.removeAttribute('src');
             refs.favicon.src = nextSrc;
         }
     }
@@ -600,6 +643,7 @@ function createWindowFolderPair(winId, meta) {
 
     folderItem._windowId = winId;
     folderItem.setAttribute('data-window-id', String(winId));
+    folderItem.setAttribute('data-has-playing', meta.hasPlaying ? 'true' : 'false');
     folderItem.title = meta.tooltipTitle;
     title.textContent = meta.titleText;
 
@@ -682,10 +726,25 @@ function updateWindowFolderElement(folderItem, folderContent, meta) {
         }
     }
 
+    const hasPlayingStr = meta.hasPlaying ? 'true' : 'false';
     if (st.hasPlaying !== meta.hasPlaying) {
         st.hasPlaying = meta.hasPlaying;
-        const isCollapsed = folderContent.style.display === 'none';
-        refs.audioBadge.classList.toggle('hidden', !(isCollapsed && meta.hasPlaying));
+        folderItem.setAttribute('data-has-playing', hasPlayingStr);
+    } else if (folderItem.getAttribute('data-has-playing') !== hasPlayingStr) {
+        folderItem.setAttribute('data-has-playing', hasPlayingStr);
+    }
+
+    const isCollapsed = folderContent.style.display === 'none';
+    if (refs.icon.classList.contains('is-collapsed') !== isCollapsed) {
+        refs.icon.classList.toggle('is-collapsed', isCollapsed);
+    }
+    const desiredExpanded = (!isCollapsed).toString();
+    if (folderItem.getAttribute('aria-expanded') !== desiredExpanded) {
+        folderItem.setAttribute('aria-expanded', desiredExpanded);
+    }
+    const shouldHideBadge = !(isCollapsed && meta.hasPlaying);
+    if (refs.audioBadge.classList.contains('hidden') !== shouldHideBadge) {
+        refs.audioBadge.classList.toggle('hidden', shouldHideBadge);
     }
 }
 
@@ -701,10 +760,14 @@ function createOtherGroupPair(group, groupHasPlaying) {
     const groupTitle = colorDot.nextElementSibling;
     const groupAudioBadge = groupTitle.nextElementSibling;
 
+    const hasPlaying = Boolean(groupHasPlaying);
+    const hasPlayingStr = hasPlaying ? 'true' : 'false';
     groupHeader.setAttribute('aria-expanded', (!isCollapsed).toString());
     groupHeader._groupId = group.id;
     groupHeader.setAttribute('data-collapsed', isCollapsed ? 'true' : 'false');
     groupHeader.setAttribute('data-group-id', String(group.id));
+    groupHeader.setAttribute('data-has-playing', hasPlayingStr);
+    groupHeader.setAttribute('data-has-playing-child', hasPlayingStr);
     groupHeader.title = groupTitleText;
 
     if (isCollapsed) {
@@ -752,12 +815,10 @@ function updateOtherGroupPair(groupHeader, groupContent, group, groupHasPlaying)
     const groupTitleText = group.title ?? '';
     const groupColor = group.color ?? '';
 
-    let collapsedChanged = false;
     if (st.chromeCollapsed !== chromeCollapsed) {
         st.chromeCollapsed = chromeCollapsed;
         if (st.collapsed !== chromeCollapsed) {
             st.collapsed = chromeCollapsed;
-            collapsedChanged = true;
             groupHeader.setAttribute('aria-expanded', (!chromeCollapsed).toString());
             groupHeader.dataset.collapsed = chromeCollapsed ? 'true' : 'false';
             refs.arrow.classList.toggle('is-collapsed', chromeCollapsed);
@@ -768,9 +829,20 @@ function updateOtherGroupPair(groupHeader, groupContent, group, groupHasPlaying)
         }
     }
 
-    if (st.hasPlaying !== hasPlaying || collapsedChanged) {
+    const hasPlayingStr = hasPlaying ? 'true' : 'false';
+    if (st.hasPlaying !== hasPlaying) {
         st.hasPlaying = hasPlaying;
-        refs.audioBadge.classList.toggle('hidden', !(st.collapsed && hasPlaying));
+        groupHeader.setAttribute('data-has-playing', hasPlayingStr);
+        groupHeader.setAttribute('data-has-playing-child', hasPlayingStr);
+    } else if (groupHeader.getAttribute('data-has-playing') !== hasPlayingStr) {
+        groupHeader.setAttribute('data-has-playing', hasPlayingStr);
+        groupHeader.setAttribute('data-has-playing-child', hasPlayingStr);
+    }
+
+    const isCollapsed = groupContent.style.display === 'none';
+    const shouldHideBadge = !(isCollapsed && hasPlaying);
+    if (refs.audioBadge.classList.contains('hidden') !== shouldHideBadge) {
+        refs.audioBadge.classList.toggle('hidden', shouldHideBadge);
     }
 
     if (st.title !== groupTitleText) {

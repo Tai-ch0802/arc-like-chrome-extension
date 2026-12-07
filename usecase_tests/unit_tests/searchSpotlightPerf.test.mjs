@@ -912,24 +912,34 @@ describe('spotlightController — O(1) keyboard selection movement and keyed row
         expect(projectTabRowAfter.querySelector('img')).toBe(faviconImgBefore);
     });
 
-    it('supports Ctrl+N/Ctrl+P/PageDown navigation and Alt+digit instant quick-jump execution', async () => {
-        window.close = jest.fn();
-        const inputEl = document.getElementById('spotlight-input');
-        const resultsEl = document.getElementById('spotlight-results');
-        const rows = Array.from(resultsEl.querySelectorAll('.cmd-palette-row'));
-        expect(rows.length).toBeGreaterThanOrEqual(6);
+    it('supports macOS Ctrl+N/Ctrl+P, PageDown navigation, and Alt+digit instant quick-jump execution', async () => {
+        const origPlatformDesc = Object.getOwnPropertyDescriptor(navigator, 'platform');
+        Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true });
+        try {
+            window.close = jest.fn();
+            const inputEl = document.getElementById('spotlight-input');
+            const resultsEl = document.getElementById('spotlight-results');
+            const rows = Array.from(resultsEl.querySelectorAll('.cmd-palette-row'));
+            expect(rows.length).toBeGreaterThanOrEqual(6);
 
-        inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', ctrlKey: true, bubbles: true }));
-        expect(rows[1].classList.contains('active')).toBe(true);
+            inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', ctrlKey: true, bubbles: true }));
+            expect(rows[1].classList.contains('active')).toBe(true);
 
-        inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', bubbles: true }));
-        expect(rows[6].classList.contains('active')).toBe(true);
+            inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', bubbles: true }));
+            expect(rows[6].classList.contains('active')).toBe(true);
 
-        inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, bubbles: true }));
-        expect(rows[5].classList.contains('active')).toBe(true);
+            inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, bubbles: true }));
+            expect(rows[5].classList.contains('active')).toBe(true);
 
-        // Alt+2 selects index 1 and executes its handler
-        inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: '2', altKey: true, bubbles: true }));
-        expect(rows[1].classList.contains('active')).toBe(true);
+            // Alt+2 selects index 1 and executes its handler
+            inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: '2', altKey: true, bubbles: true }));
+            expect(rows[1].classList.contains('active')).toBe(true);
+        } finally {
+            if (origPlatformDesc) {
+                Object.defineProperty(navigator, 'platform', origPlatformDesc);
+            } else {
+                delete navigator.platform;
+            }
+        }
     });
 });
