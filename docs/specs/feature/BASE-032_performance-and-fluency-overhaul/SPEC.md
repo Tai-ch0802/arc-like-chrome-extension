@@ -55,7 +55,7 @@
 - **預編譯查詢計畫與多訊號相關性評分（`modules/utils/searchUtils.js`）**：
   - 建立有界 LRU 快取之 `compileSearchQueryPlan`（128 筆，含單趟最長優先交替 `combinedRegex`）與 `extractDomain`（4,096 筆）、`findHighlightIntervals`、100% XSS 安全 `highlightText`，以及支援分支定界剪枝之多訊號評分 `scoreSearchMatch`／`scoreNormalizedCandidate`。
 - **Spotlight 工作階段候選集快取與 O(1) 鍵盤導覽（`dataProvider.js`、`searchContext.js`、`spotlightController.js`）**：
-  - Spotlight 開啟期間快取預正規化候選語料，搭配 Chrome 事件分域單調版本失效、單詞前綴增量收斂、分支定界 Top-8 排序與查詢記憶化；`spotlightController.js` 改為 O(1) 切換前後 active 列、rAF 合併捲動、keyed 列節點池重用（零圖示閃爍）並支援 `Ctrl+N/P`、`PageUp/Down` 與 `Cmd/Alt+1..9` 快速跳轉。
+  - Spotlight 開啟期間快取預正規化候選語料，搭配 Chrome 事件分域單調版本失效、單詞前綴增量收斂、分支定界 Top-8 排序與查詢記憶化；`spotlightController.js` 改為 O(1) 切換前後 active 列、rAF 合併捲動、keyed 列節點池重用（零圖示閃爍，清空 subtitle 再重用時自動重新掛載 `.cmd-palette-subtitle`）並支援 **macOS 專屬 `Ctrl+N/P`**（避免與 Windows/Linux 瀏覽器開新視窗保留快捷鍵衝突）、`PageUp/Down` 與 `Cmd/Alt+1..9` 快速跳轉。
 
 ### Track 4 — CSS 合成層最佳化、快訊批次插列與捲動 Hover 抑制（`css-ux-fluency`）
 - **CSS Containment 與合成層過渡（`sidepanel.css`、`options.css`）**：
@@ -67,6 +67,16 @@
 
 ### Track 5 — 可重現熱路徑基準測試套件（`bench-profiler`）
 - 新增 `tools/perf-benchmark.mjs`（`node:perf_hooks` + `jsdom` + 真實 `SortableJS`，Warmup=3、Iterations=9，不入發布 zip），涵蓋五大高負載場景（W1–W5），支援 `--json-out` 與 `--compare` 前後量化稽核。
+
+### PR #270 審查強化修復（Review Hardening）
+- **🔴 #1 搜尋作用中書籤刷新跳過過濾問題**：`bookmarkRenderer.js` 新增單調遞增 `getBookmarkRenderGeneration()`，`searchManager.js` 之 `renderFilteredBookmarkTree` 僅在渲染世代與 `lastFilteredRenderGen` 相符時才允許略過重繪；`sidepanel.js` 將 `chrome.bookmarks.*` 四項事件收斂為單一防抖管線 `debouncedSyncAndRefreshBookmarks`（先 `buildBookmarkCache()` 再 `refreshBookmarks()`），消除快取與搜尋重跑之 250ms 競態。
+- **🔴 #2 書籤／分頁 `.matched-domain` 節點池殘留舊子節點**：隱藏網域徽章時一併 `replaceChildren()` 清空子節點並重置 `mountedCount = 0`，且 `bookmarkRenderer` 與 `searchManager` 的高亮節點池皆強制驗證 `prevM > 0 && containerEl.firstChild === pool.texts[0] && containerEl.childNodes.length === prevM * 2 + 1` 才走增量路徑。
+- **🟡 #3 列回收／狀態切換覆寫 `className` 導致隱藏快取失步**：`toggleRowHiddenFast` 改以 O(1) `item.classList.contains('hidden') !== shouldHide` 直接比對 DOMTokenList，`archiveRenderer.js` 與 `newswireRenderer.js` 改用 `classList` 維護修飾類別，並讓 `refilterDynamicSections` 同步涵蓋閱讀清單。
+- **🟡 #4 `readingListSortOrder` 單次讀取與初始非同步競態**：`readingListRenderer.js` 加入單調 `sortOrderVersion` 防止使用者切換排序遭延遲回傳覆蓋，並單次訂閱 `chrome.storage.onChanged` 即時同步 `#reading-list-sort` 與列表排序。
+- **🟡 #5 Spotlight 節點池列 `subtitle` 卸載後重掛載**：`spotlightController.js` 重用已呼叫 `subtitleEl.remove()` 之池化列且新項目具非空 subtitle 時，自動將 `rec.subtitleEl` 重新附加回 `rec.metaEl` 並維持 `[titleEl, subtitleEl]` 順序。
+- **🟡 #6 `Ctrl+N/P` 嚴格限定 macOS 平台**：新增並匯出 `isMacPlatform(nav)`，僅在 macOS 且未按 Shift/Meta/Alt 時攔截 `Ctrl+N/P`，避免在 Windows/Linux 觸發瀏覽器保留快捷鍵。
+- **🟡 #7 分頁載入期間 Favicon 暫時失敗之有界單次重試**：`tabRenderer.js` 與 `otherWindowRenderer.js` 於 `status: 'loading'` 發生 `onerror` 後，在分頁進入 `status: 'complete'` 時以 `removeAttribute('src')` + 重設 `src` 執行有界單次重試（永久 404 不無限重試，URL 或 `favIconUrl` 變更時重置狀態）。
+- **🟡 #8 收合視窗與群組喇叭徽章同步**：`otherWindowRenderer.js` 與 `tabRenderer.js` 寫入 `data-has-playing` 並於每次更新及 `searchManager.js` 搜尋展開／清空收合時，無條件依實際收合狀態同步 `.group-audio-indicator` 顯隱。
 
 ## 量化效能基準實測結果（Before `main @ c96a0e4` vs After `perf/fluency-and-speed-overhaul`）
 
@@ -95,6 +105,7 @@
   - `usecase_tests/unit_tests/bookmarkStatePerf.test.mjs`
   - `usecase_tests/unit_tests/searchSpotlightPerf.test.mjs`
   - `usecase_tests/unit_tests/uiFluencyPerf.test.mjs`
+  - `usecase_tests/unit_tests/pr270ReviewFixes.test.mjs`
 - **修改檔案**：
   - 分頁與拖曳管線：`sidepanel.js`、`modules/ui/tabRenderer.js`、`modules/ui/tab/tabListeners.js`、`modules/ui/tab/splitViewRenderer.js`、`modules/ui/otherWindowRenderer.js`、`modules/dragDropManager.js`
   - 狀態與清單渲染：`modules/stateManager.js`、`modules/ui/bookmarkRenderer.js`、`modules/ui/readingListRenderer.js`、`modules/ui/archiveRenderer.js`
@@ -107,11 +118,12 @@
 
 ## Test Impact
 
-- **新增單元測試（4 個測試套件、47 項效能與不變式測試）**：
-  - `usecase_tests/unit_tests/tabPipelinePerf.test.mjs`（Keyed DOM 節點身分保留、焦點保留、點擊不吞沒、Sortable 實例重用、事件合併與單調範圍升級）
-  - `usecase_tests/unit_tests/bookmarkStatePerf.test.mjs`（`stateManager` O(1) 雙向索引一致性、無效寫入短路、書籤／閱讀清單／封存 DOM 節點重用與陳舊節點清理）
-  - `usecase_tests/unit_tests/searchSpotlightPerf.test.mjs`（空查詢短路、反白 XSS 安全、`WeakMap` 快取自動失效、Spotlight 工作階段索引與事件失效、O(1) 方向鍵選取）
-  - `usecase_tests/unit_tests/uiFluencyPerf.test.mjs`（快訊突發批次插列與 300 筆上限、單次事件派發、零 reflow 捲動補償、捲動即時取消 Hover Tooltip）
+- **新增單元測試（5 個測試套件、64 項效能、不變式與 PR #270 審查回歸測試）**：
+  - `usecase_tests/unit_tests/tabPipelinePerf.test.mjs`（Keyed DOM 節點身分保留、焦點保留、點擊不吞沒、載入完成有界單次 Favicon 重試、Sortable 實例重用、事件合併與單調範圍升級）
+  - `usecase_tests/unit_tests/bookmarkStatePerf.test.mjs`（`stateManager` O(1) 雙向索引一致性、無效寫入短路、書籤／閱讀清單／封存 DOM 節點重用與陳舊節點清理、`.matched-domain` `o -> xyz -> com` 節點池不殘留、`readingListSortOrder` `storage.onChanged` 即時同步與初始讀取防覆蓋競態）
+  - `usecase_tests/unit_tests/searchSpotlightPerf.test.mjs`（空查詢短路、反白 XSS 安全、`WeakMap` 快取自動失效、搜尋中書籤刷新世代防略過、回收列 `classList` 隱藏同步、搜尋清空收合喇叭徽章還原、Spotlight 工作階段索引與事件失效、O(1) 方向鍵選取）
+  - `usecase_tests/unit_tests/uiFluencyPerf.test.mjs`（快訊突發批次插列與 300 筆上限、單次事件派發、搜尋期間 `rowPool` 回收列隱藏同步、零 reflow 捲動補償、捲動即時取消 Hover Tooltip）
+  - `usecase_tests/unit_tests/pr270ReviewFixes.test.mjs`（Spotlight 池化列 `subtitle` 卸載重掛載、`isMacPlatform` 與 macOS 專屬 `Ctrl+N/P` 平台守門、`tabRenderer`/`otherWindowRenderer` 有界 Favicon 完成態重試、跨搜尋展開收合之視窗與群組音訊徽章同步）
 - **回歸與打包驗證指令**：
   - `./.agent/skills/code-review/scripts/lint-check.sh ./modules ./sidepanel.js`
   - `node tools/perf-benchmark.mjs --compare /tmp/arc-sidebar-baseline-bench.json --json-out /tmp/arc-sidebar-after-bench.json`
@@ -124,4 +136,4 @@
 - [x] **量化效能提升 ≥ +200%（吞吐量 ≥ 3.0x／幾何平均執行耗時 ≤ 33%）**：`tools/perf-benchmark.mjs` 背靠背實測整體加權幾何平均吞吐量提升 **`+563.1%`（`6.63x`，幾何平均延遲降低 `-84.9%` = 原耗時之 `15.1%`）**、五項總牆鐘耗時縮減 **`-74.7%`（`+295.6%` / `3.96x`）**，且 W1–W5 五項個別工作負載全數超越 `+200%` (`3.35x`–`12.34x`)；DOM 節點建立減少 **`-95.1%`**（`44,594 → 2,195`），DOM 變更數減少 **`-96.7%`**（`75,503 → 2,455`）。
 - [x] **DOM 節點與焦點穩定性**：背景分頁更新、書籤刷新、閱讀清單與封存更新均就地重用未變更之 `HTMLElement`，不吞沒點擊、不遺失鍵盤焦點、不重置捲動位置。
 - [x] **搜尋與 Spotlight 零退化**：多關鍵字、`tag:` 篩選、收合區塊 `search-reveal`、搜尋期間新分頁豁免、`searchResultUpdated` 事件 payload、Spotlight 跨來源搜尋與鍵盤導航行為 100% 符合既有契約。
-- [x] **品質門檻全數通過**：`lint-check.sh` 零嚴重問題、`npm run test:unit`（74/74 suites, 1,057/1,057 tests）全數通過、Puppeteer `happy_path_*` E2E（34/34 本機可執行套件）全數通過、`make && make release` 雙打包驗證乾淨無遺漏。
+- [x] **品質門檻全數通過**：`lint-check.sh` 零嚴重問題、`npm run test:unit`（75/75 suites, 1,074/1,074 tests）全數通過、Puppeteer `happy_path_*` E2E（34/34 本機可執行套件及 PR #270 審查修復後 11/11 目標 E2E 套件共 29 項案例）全數通過、`make && make release` 雙打包驗證乾淨無遺漏；審查強化後背靠背 `tools/perf-benchmark.mjs` 複測加權幾何平均吞吐量仍達 **`+509.0%`（`6.09x`，`67.7 → 412.0 ops/sec`）** 且 W1–W5 全數維持 **`> +200%`（`3.29x`–`10.80x`）**。

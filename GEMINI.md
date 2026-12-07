@@ -30,7 +30,7 @@ tech_stack:
 # 關鍵檔案說明：各主要檔案的職責
 key_files:
   - file_path: sidepanel.js
-    description: "[總指揮] 應用程式進入點與總協調者。負責初始化各模組、串連瀏覽器事件監聽（特別是同步書籤與分頁關聯狀態的生命週期事件）。BASE-032：首屏獨立 storage 讀取（sectionOrder/workspaces/tags/readingListSummary）合併為單一 Promise.all 並行批次；updateTabList 接 tabUpdateScheduler 同幀／飛行中尾隨合併與 includeOtherWindows 範圍感知（本視窗事件跳過跨視窗 IPC 與重繪），tabs.onActivated 同步呼叫 applyActiveTabFast O(1) 零延遲切換，refreshBookmarks 採飛行中合併、移除冗餘 innerHTML 清空且僅在 URL 導航或實際解除關聯分頁時觸發。"
+    description: "[總指揮] 應用程式進入點與總協調者。負責初始化各模組、串連瀏覽器事件監聽（特別是同步書籤與分頁關聯狀態的生命週期事件）。BASE-032：首屏獨立 storage 讀取（sectionOrder/workspaces/tags/readingListSummary）合併為單一 Promise.all 並行批次；updateTabList 接 tabUpdateScheduler 同幀／飛行中尾隨合併與 includeOtherWindows 範圍感知（本視窗事件跳過跨視窗 IPC 與重繪），tabs.onActivated 同步呼叫 applyActiveTabFast O(1) 零延遲切換，refreshBookmarks 採飛行中合併、移除冗餘 innerHTML 清空且僅在 URL 導航或實際解除關聯分頁時觸發，chrome.bookmarks.* 事件統一走單一防抖管線 syncAndRefreshBookmarks（先 buildBookmarkCache 再 refreshBookmarks）消除搜尋快取競態。"
   - file_path: modules/uiManager.js
     description: "[UI Facade] UI 模組的入口點。作為 Facade 模式，重新匯出 `modules/ui/` 下的所有子模組功能，保持對外接口一致。"
   - file_path: modules/ui/elements.js
@@ -92,11 +92,11 @@ key_files:
   - file_path: modules/ui/searchUI.js
     description: "[UI] 搜尋介面。負責搜尋結果計數顯示與無結果提示的 UI 更新。"
   - file_path: modules/ui/tabRenderer.js
-    description: "[UI] 分頁渲染。負責分頁與分頁群組的 DOM 結構生成與事件綁定。BASE-030 新增常駐音訊／靜音按鈕（.tab-audio-btn，依 dataset.audioState 簽章增量更新）與收合群組發聲徽章（.group-audio-indicator）。BASE-032 升級為原型 cloneNode(true) 模板、keyed 節點快取與 _state 欄位簽章跳過、reconcileChildrenFast 雙端就地調合（消除載入中點擊吞沒與鍵盤焦點遺失）及 applyActiveTabFast 同步 O(1) 切換。"
+    description: "[UI] 分頁渲染。負責分頁與分頁群組的 DOM 結構生成與事件綁定。BASE-030 新增常駐音訊／靜音按鈕（.tab-audio-btn，依 dataset.audioState 簽章增量更新）與收合群組發聲徽章（.group-audio-indicator）。BASE-032 升級為原型 cloneNode(true) 模板、keyed 節點快取與 _state 欄位簽章跳過、reconcileChildrenFast 雙端就地調合（消除載入中點擊吞沒與鍵盤焦點遺失）、載入期失敗 Favicon 於 complete 時有界單次重試、收合群組音訊徽章無條件同步及 applyActiveTabFast 同步 O(1) 切換。"
   - file_path: modules/ui/otherWindowRenderer.js
-    description: "[UI] 其他視窗分頁與群組渲染。負責顯示非當前視窗之一般瀏覽器視窗、釘選搜尋視窗標記與整併入口、收合發聲徽章及自訂視窗重新命名。BASE-032 改採原型 cloneNode(true) 模板、keyed 增量 DOM 調合與單一容器事件委派，保留背景更新時的展開狀態與鍵盤焦點。"
+    description: "[UI] 其他視窗分頁與群組渲染。負責顯示非當前視窗之一般瀏覽器視窗、釘選搜尋視窗標記與整併入口、收合發聲徽章及自訂視窗重新命名。BASE-032 改採原型 cloneNode(true) 模板、keyed 增量 DOM 調合、單一容器事件委派、載入期失敗 Favicon 完成態有界單次重試與收合音訊徽章即時同步，保留背景更新時的展開狀態與鍵盤焦點。"
   - file_path: modules/ui/bookmarkRenderer.js
-    description: "[UI] 書籤渲染。負責書籤列表、資料夾結構以及連結分頁面板的渲染邏輯。BASE-032 建立 keyed 節點池（cloneNode 模板＋render signature 跳過）、死節點優先與連續區段 DocumentFragment 批次之 reconcileChildren、零 innerHTML 之增量伸縮 Text/<mark> 反白節點池、收合資料夾延遲子樹渲染與頂層陳舊快取修剪。"
+    description: "[UI] 書籤渲染。負責書籤列表、資料夾結構以及連結分頁面板的渲染邏輯。BASE-032 建立 keyed 節點池（cloneNode 模板＋render signature 跳過＋單調 getBookmarkRenderGeneration 世代計數）、死節點優先與連續區段 DocumentFragment 批次之 reconcileChildren、零 innerHTML 之增量伸縮 Text/<mark> 反白節點池、收合資料夾延遲子樹渲染與頂層陳舊快取修剪。"
   - file_path: modules/modalManager.js
     description: "[互動] 提供客製化的 `showPrompt` 和 `showConfirm` 函式，用以取代原生對話框，提升使用者體驗。BASE-022 P2 新增 showGroupPickerDialog：既有群組單選 + 新群組名稱/色票二擇一（互斥自動清除），供路由規則建立流程使用。BASE-024 P3 新增 showSnoozeDialog：四固定時段按鈕（label＋Intl 解算時刻），供稍後再看流程。"
   - file_path: modules/apiManager.js
@@ -152,7 +152,7 @@ key_files:
   - file_path: modules/rss/rssSyncLogic.js
     description: "[功能][純函式] RSS 狀態跨裝置合併邏輯（set-union / id-merge，非 workspace 的 rev 模型）。mergeRssState（hashes union+cap、subs 依 id 合併 updatedAt-LWW + lastFetched-max、tombstone deletedAt≥updatedAt 排除 + union + GC 180d）對固定 now 交換律+冪等（no-op write guard 收斂前提）；mergeHashesForWrite、capHashes、nextTimestamp(Lamport-lite)、canonicalizeRssState/rssStateEqual。MAX_STORED_HASHES=5000。"
   - file_path: modules/ui/readingListRenderer.js
-    description: "[UI] 閱讀清單渲染。負責閱讀清單項目的 DOM 生成、事件處理（點擊/刪除/切換已讀）、展開收合、鍵盤導航、新項目標籤、排序功能 (日期/標題)。BASE-032 改採 URL keyed DOM 節點池、cloneNode 模板、快取排序偏好（消除暖渲染 storage IPC）與焦點連續性保護。"
+    description: "[UI] 閱讀清單渲染。負責閱讀清單項目的 DOM 生成、事件處理（點擊/刪除/切換已讀）、展開收合、鍵盤導航、新項目標籤、排序功能 (日期/標題)。BASE-032 改採 URL keyed DOM 節點池、cloneNode 模板、快取排序偏好（消除暖渲染 storage IPC，搭配單調版本守衛與 storage.onChanged 跨視窗即時同步）與焦點連續性保護。"
   - file_path: modules/icons.js
     description: "[UI] Icon 系統(M3)。以 Material Symbols Outlined(viewBox 0 -960 960 960, fill=currentColor)集中管理；ICONS map(~40 icon)+ renderIcon/renderIconEl/hasIcon helper;既有 *_ICON_SVG 常數沿用同名匯出(改以 Material Symbols 重繪)。全 UI emoji 圖示改用此系統(inline SVG via innerHTML)。"
   - file_path: modules/aiManager.js
@@ -180,7 +180,7 @@ key_files:
   - file_path: spotlight.js
     description: "[UI] Spotlight 頁面的 ESM 入口。初始化 spotlightController，串連搜尋 UI 與資料層；prod build 由 esbuild bundle + minify。"
   - file_path: modules/spotlight/spotlightController.js
-    description: "[功能] Spotlight 搜尋控制器。管理置中搜尋彈窗的生命週期（開啟/關閉）、輸入處理、結果渲染，以及透過 panelBridge 與 sidepanel context 溝通。BASE-032 升級為 O(1) 方向鍵選取切換（含 Ctrl+N/P、PageUp/Down、Cmd/Alt+1..9 快速執行）、rAF 合併 scrollIntoView 與 keyed 列節點池重用（零圖示閃爍、零 innerHTML）。"
+    description: "[功能] Spotlight 搜尋控制器。管理置中搜尋彈窗的生命週期（開啟/關閉）、輸入處理、結果渲染，以及透過 panelBridge 與 sidepanel context 溝通。BASE-032 升級為 O(1) 方向鍵選取切換（含 macOS 專屬 Ctrl+N/P、PageUp/Down、Cmd/Alt+1..9 快速執行）、rAF 合併 scrollIntoView 與 keyed 列節點池重用（零圖示閃爍、零 innerHTML、動態 subtitle 重掛載）。"
   - file_path: modules/commandPalette/searchContext.js
     description: "[功能] Spotlight 來源視窗上下文與會話快取失效協調器。儲存 Spotlight 啟動時的「來源 normal 視窗 id」（setOriginWindowId / getOriginWindowId）；BASE-032 新增分域單調版本計數（tabs/bookmarks/readingList/workspaces/actions/tags）與 Chrome 事件選擇性失效監聽（ensureSpotlightSessionListeners）。"
   - file_path: modules/commandPalette/panelBridge.js
