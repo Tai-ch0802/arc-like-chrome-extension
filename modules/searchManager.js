@@ -2,19 +2,132 @@ import * as ui from './uiManager.js';
 import * as state from './stateManager.js';
 import * as api from './apiManager.js';
 import { getTabCache, getTabElementsCache, getGroupHeaderElementsCache } from './ui/tabRenderer.js';
-import { getOtherTabCache, getOtherTabElementsCache, getOtherGroupHeaderElementsCache, getOtherWindowFolderElementsCache } from './ui/otherWindowRenderer.js';
-import { highlightText, escapeRegExp } from './utils/textUtils.js';
+import {
+    getOtherTabCache,
+    getOtherTabElementsCache,
+    getOtherGroupHeaderElementsCache,
+    getOtherWindowFolderElementsCache,
+} from './ui/otherWindowRenderer.js';
 import { debounce } from './utils/functionUtils.js';
-import { matchesAnyKeyword, extractDomain, parseSearchQuery, bookmarkMatchesTags, searchScope } from './utils/searchUtils.js';
+import {
+    findHighlightIntervals,
+    matchesLowerKeywords,
+    extractDomain,
+    compileSearchQueryPlan,
+    bookmarkMatchesTags,
+} from './utils/searchUtils.js';
 import { createSearchExemptionTracker } from './utils/searchHistory.js';
 import { selectPinWorkingSetTabs } from './window/pinnedWindowLogic.js';
 import * as tagManager from './bookmark/tagManager.js';
 
-// BASE-030: 新開啟的分頁於當前關鍵字搜尋期間豁免隱藏，直到清空搜尋或關鍵字變動。
+// BASE-030: Newly created tabs in the current window are exempted during an active query
+// until the query changes or is cleared.
 const exemptionTracker = createSearchExemptionTracker();
 
+const SEARCH_INPUT_DEBOUNCE_MS = 90;
+const EMPTY_ARRAY = Object.freeze([]);
+
+/**
+ * WeakMap storing per-DOM-element normalized search metadata & child element refs.
+ * Automatically garbage-collected when rows are removed and auto-invalidated when
+ * raw title/url/source attributes or tab data change.
+ * @type {WeakMap<Element, object>}
+ */
+const rowMetaCache = new WeakMap();
+
+/**
+ * WeakMap storing normalized lowercase fields per bookmarkCache entry object.
+ * @type {WeakMap<object, {rawTitle: string, lowerTitle: string, rawUrl: string, domain: string, lowerDomain: string}>}
+ */
+const bookmarkItemMetaCache = new WeakMap();
+
+/**
+ * WeakMap caching `id -> bookmarkCacheItem` lookup Map per `bookmarkCache` array instance.
+ * @type {WeakMap<Array, Map<string, object>>}
+ */
+const bookmarkArrayIdMapCache = new WeakMap();
+
+/** Track elements that currently hold `<mark>` highlights or `.matched-domain` badges for O(K) cleanup. */
+const dirtyHighlightedTitles = new Set();
+const dirtyDomainBadges = new Set();
+
+// Static section counts cached from the latest full search pass so dynamic section
+// re-filters (archive/newswire) do not re-render the bookmark tree (PR #223).
+let lastStaticCounts = {
+    tabCount: 0,
+    otherWindowsTabCount: 0,
+    readingListCount: 0,
+    bookmarkCount: 0,
+    pinCandidateTabIds: [],
+};
+
+/** @type {Set<number>} Visible tab IDs in the current window for `selectPinWorkingSetTabs`. */
+let lastVisibleCurrentTabIds = new Set();
+
+/** Whether non-bookmark DOM sections currently have active search visibility/highlight mutations. */
+let hasActiveDomFilter = false;
+
+/** Whether the bookmark tree is currently showing a filtered view. */
+let isFiltering = false;
+
+/** Whether `setSearchLoading(true)` was triggered and awaits reset via `searchResultUpdated`. */
+let hasPendingLoadingUI = false;
+
+/** Monotonic generation counter guarding against stale async `getBookmarkTree()` resolutions. */
+let bookmarkSearchGeneration = 0;
+
+/** Cached bookmark tree & filtered tree for avoiding redundant tree cloning on identical match sets. */
+let fallbackBookmarkTreeCache = null;
+let fallbackBookmarkCacheRef = null;
+let lastSourceTreeRef = null;
+let lastVisibleBookmarkIds = null;
+let lastFilteredBookmarkTree = null;
+let lastRenderedBookmarkHighlightKey = null;
+
+/** Scheduled `input` coalescing handles. */
+let pendingInputTimer = null;
+let pendingInputRaf = null;
+
+// --- Resilient DOM Getters (O(1) on connected live UI, safe across jsdom test resets) ---
+
+function getSearchBox() {
+    return (ui.searchBox && ui.searchBox.isConnected)
+        ? ui.searchBox
+        : (document.getElementById('search-box') || ui.searchBox);
+}
+
+function getBookmarkListContainer() {
+    return (ui.bookmarkListContainer && ui.bookmarkListContainer.isConnected)
+        ? ui.bookmarkListContainer
+        : (document.getElementById('bookmark-list') || ui.bookmarkListContainer);
+}
+
+function getSearchResultCountEl() {
+    return (ui.searchResultCount && ui.searchResultCount.isConnected)
+        ? ui.searchResultCount
+        : (document.getElementById('search-result-count') || ui.searchResultCount);
+}
+
+function getNoSearchResultsEl() {
+    return (ui.noSearchResults && ui.noSearchResults.isConnected)
+        ? ui.noSearchResults
+        : (document.getElementById('no-search-results') || ui.noSearchResults);
+}
+
+function cancelScheduledInputSearch() {
+    if (pendingInputTimer !== null) {
+        clearTimeout(pendingInputTimer);
+        pendingInputTimer = null;
+    }
+    if (pendingInputRaf !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(pendingInputRaf);
+        pendingInputRaf = null;
+    }
+}
+
 export function notifyTabCreatedDuringSearch(tabId) {
-    const rawQuery = ui.searchBox ? ui.searchBox.value : '';
+    const searchBox = getSearchBox();
+    const rawQuery = searchBox ? searchBox.value : '';
     return exemptionTracker.onTabCreated(tabId, rawQuery);
 }
 
@@ -26,35 +139,1281 @@ export function getSearchExemptTabIds() {
     return exemptionTracker.getExemptTabIds();
 }
 
-// 主搜尋處理函式
-async function handleSearch() {
-    const rawQuery = ui.searchBox.value.trim();
-    exemptionTracker.syncQuery(rawQuery);
+/**
+ * Exposes cached row metadata for unit tests verifying WeakMap caching and invalidation.
+ * @param {Element} el
+ * @returns {object|undefined}
+ */
+export function getCachedRowMeta(el) {
+    return rowMetaCache.get(el);
+}
 
-    // 解析查詢：分離一般關鍵字與 tag: 篩選
-    const { keywords, tags } = parseSearchQuery(rawQuery);
-    const { filterPanelSections } = searchScope({ keywords, tags });
+// --- WeakMap Metadata Readers with Automatic Invalidation ---
 
-    // 只用 keywords 編譯高亮正則（tag 不需要高亮）
-    let regexes = [];
-    if (keywords.length > 0) {
-        regexes = keywords.map(keyword => new RegExp(`(${escapeRegExp(keyword)})`, 'gi'));
+/**
+ * Reads or refreshes cached normalized metadata for a `.tab-item` element.
+ * @param {HTMLElement} item
+ * @param {object|undefined} tab
+ * @param {boolean} resolveOtherWindow
+ */
+function getTabRowMeta(item, tab, resolveOtherWindow = false) {
+    let meta = rowMetaCache.get(item);
+    const refs = item._refs;
+    let titleEl = refs ? refs.title : (meta ? meta.titleEl : null);
+    if (!titleEl || (meta && titleEl.parentNode && !item.contains(titleEl))) {
+        titleEl = item.querySelector('.tab-title');
+    }
+    let titleWrapper = refs ? refs.titleWrapper : (meta ? meta.titleWrapper : null);
+    if (!titleWrapper || (meta && titleWrapper.parentNode && !item.contains(titleWrapper))) {
+        titleWrapper = item.querySelector('.tab-content-wrapper');
     }
 
+    const rawTitle = tab
+        ? (tab.title || '')
+        : (titleEl ? (titleEl.getAttribute('data-original-text') ?? titleEl.textContent ?? '') : '');
+    const rawUrl = tab ? (tab.url || '') : (item.getAttribute('data-url') || '');
+
+    if (!meta) {
+        const domain = extractDomain(rawUrl);
+        meta = {
+            kind: 'tab',
+            rawTitle,
+            lowerTitle: rawTitle.toLowerCase(),
+            rawUrl,
+            domain,
+            lowerDomain: domain.toLowerCase(),
+            titleEl,
+            titleWrapper,
+            domainEl: null,
+            titlePool: { marks: [], texts: [], mountedCount: 0 },
+            domainPool: { marks: [], texts: [], mountedCount: 0 },
+            isHidden: item.classList.contains('hidden'),
+            isHiddenSyncedGen: -1,
+            lastHighlightKey: '',
+            lastDomainHighlightKey: '',
+            appliedUrlMatch: false,
+            appliedMatchedDomain: '',
+            rawTabIdAttr: undefined,
+            parsedTabId: undefined,
+            rawGroupIdAttr: undefined,
+            parsedGroupId: undefined,
+            parsedDomGroupId: undefined,
+            lastParentEl: null,
+            resolvedWindowId: undefined,
+        };
+        rowMetaCache.set(item, meta);
+    } else {
+        meta.titleEl = titleEl;
+        meta.titleWrapper = titleWrapper;
+        if (meta.rawTitle !== rawTitle) {
+            meta.rawTitle = rawTitle;
+            meta.lowerTitle = rawTitle.toLowerCase();
+            meta.lastHighlightKey = '';
+        }
+        if (meta.rawUrl !== rawUrl) {
+            meta.rawUrl = rawUrl;
+            meta.domain = extractDomain(rawUrl);
+            meta.lowerDomain = meta.domain.toLowerCase();
+            meta.lastDomainHighlightKey = '';
+        }
+    }
+
+    // Resolve tabId & groupId without repeated parseInt or DOMStringMap proxy overhead
+    if (tab && typeof tab.id === 'number') {
+        meta.parsedTabId = tab.id;
+    } else {
+        const rawTid = item.getAttribute('data-tab-id');
+        if (meta.rawTabIdAttr !== rawTid) {
+            meta.rawTabIdAttr = rawTid;
+            const parsed = rawTid ? parseInt(rawTid, 10) : NaN;
+            meta.parsedTabId = Number.isNaN(parsed) ? undefined : parsed;
+        }
+    }
+
+    if (tab && tab.groupId !== undefined) {
+        meta.parsedGroupId = tab.groupId;
+    } else {
+        const rawGid = item.getAttribute('data-group-id');
+        if (meta.rawGroupIdAttr !== rawGid) {
+            meta.rawGroupIdAttr = rawGid;
+            const parsed = rawGid ? parseInt(rawGid, 10) : NaN;
+            meta.parsedGroupId = Number.isNaN(parsed) ? undefined : parsed;
+        }
+    }
+
+    if (resolveOtherWindow) {
+        if (tab && tab.groupId !== undefined) {
+            meta.parsedDomGroupId = tab.groupId > 0 ? tab.groupId : undefined;
+        } else {
+            const rawGid = item.getAttribute('data-group-id');
+            if (meta.rawGroupIdAttr !== rawGid) {
+                meta.rawGroupIdAttr = rawGid;
+                const parsed = rawGid ? parseInt(rawGid, 10) : NaN;
+                meta.parsedDomGroupId = Number.isNaN(parsed) ? undefined : parsed;
+            } else if (meta.parsedDomGroupId === undefined && meta.parsedGroupId !== undefined) {
+                meta.parsedDomGroupId = meta.parsedGroupId;
+            }
+        }
+        const parentEl = item.parentElement;
+        if (meta.lastParentEl !== parentEl) {
+            meta.lastParentEl = parentEl;
+            const winStr = item.closest('.folder-content')?.previousElementSibling?.getAttribute('data-window-id');
+            const parsedWin = winStr ? parseInt(winStr, 10) : NaN;
+            meta.resolvedWindowId = Number.isNaN(parsedWin) ? undefined : parsedWin;
+        }
+    }
+
+    return meta;
+}
+
+/**
+ * Reads or refreshes cached metadata for a `.tab-group-header` element.
+ * @param {HTMLElement} header
+ */
+function getGroupHeaderMeta(header) {
+    let meta = rowMetaCache.get(header);
+    let titleEl = meta ? meta.titleEl : null;
+    if (!titleEl) titleEl = header.querySelector('.tab-group-title');
+    let arrowEl = meta ? meta.arrowEl : null;
+    if (!arrowEl) arrowEl = header.querySelector('.tab-group-arrow');
+
+    const rawTitle = titleEl ? (titleEl.textContent || '') : '';
+    if (!meta) {
+        meta = {
+            kind: 'group-header',
+            titleEl,
+            arrowEl,
+            rawTitle,
+            lowerTitle: rawTitle.toLowerCase(),
+        };
+        rowMetaCache.set(header, meta);
+    } else {
+        meta.titleEl = titleEl;
+        meta.arrowEl = arrowEl;
+        if (meta.rawTitle !== rawTitle) {
+            meta.rawTitle = rawTitle;
+            meta.lowerTitle = rawTitle.toLowerCase();
+        }
+    }
+    return meta;
+}
+
+/**
+ * Reads or refreshes cached child refs for a `.window-folder` element.
+ * @param {HTMLElement} folder
+ */
+function getWindowFolderMeta(folder) {
+    let meta = rowMetaCache.get(folder);
+    if (!meta) {
+        meta = {
+            kind: 'window-folder',
+            iconEl: folder.querySelector('.window-icon'),
+        };
+        rowMetaCache.set(folder, meta);
+    } else if (!meta.iconEl) {
+        meta.iconEl = folder.querySelector('.window-icon');
+    }
+    return meta;
+}
+
+/**
+ * Reads or refreshes cached metadata for list-style rows (`.reading-list-item`, `.archive-item`, `.newswire-item`).
+ * Invalidates automatically whenever `dataset.title`, `dataset.url`, `dataset.source`, or unhighlighted title text changes.
+ * @param {HTMLElement} item
+ * @param {string} titleSelector
+ * @param {string|null} contentSelector
+ */
+function getListRowMeta(item, titleSelector, contentSelector) {
+    let meta = rowMetaCache.get(item);
+    let titleEl = meta ? meta.titleEl : null;
+    if (!titleEl || (titleEl.parentNode && !item.contains(titleEl))) {
+        titleEl = item.querySelector(titleSelector);
+    }
+    let contentEl = contentSelector ? (meta ? meta.contentEl : null) : null;
+    if (contentSelector && (!contentEl || (contentEl.parentNode && !item.contains(contentEl)))) {
+        contentEl = item.querySelector(contentSelector);
+    }
+
+    const attrTitle = item.getAttribute('data-title');
+    const rawTitle = attrTitle !== null
+        ? attrTitle
+        : (titleEl ? (titleEl.getAttribute('data-original-text') ?? titleEl.textContent ?? '') : '');
+    const rawUrl = item.getAttribute('data-url') || '';
+    const rawSource = item.getAttribute('data-source') || '';
+
+    if (!meta) {
+        const domain = extractDomain(rawUrl);
+        meta = {
+            kind: 'list-row',
+            rawTitle,
+            lowerTitle: rawTitle.toLowerCase(),
+            rawUrl,
+            domain,
+            lowerDomain: domain.toLowerCase(),
+            rawSource,
+            lowerSource: rawSource.toLowerCase(),
+            titleEl,
+            contentEl,
+            domainEl: null,
+            titlePool: { marks: [], texts: [], mountedCount: 0 },
+            domainPool: { marks: [], texts: [], mountedCount: 0 },
+            isHidden: item.classList.contains('hidden'),
+            isHiddenSyncedGen: -1,
+            lastHighlightKey: '',
+            lastDomainHighlightKey: '',
+        };
+        rowMetaCache.set(item, meta);
+    } else {
+        meta.titleEl = titleEl;
+        meta.contentEl = contentEl;
+        if (meta.rawTitle !== rawTitle) {
+            meta.rawTitle = rawTitle;
+            meta.lowerTitle = rawTitle.toLowerCase();
+            meta.lastHighlightKey = '';
+        }
+        if (meta.rawUrl !== rawUrl) {
+            meta.rawUrl = rawUrl;
+            meta.domain = extractDomain(rawUrl);
+            meta.lowerDomain = meta.domain.toLowerCase();
+            meta.lastDomainHighlightKey = '';
+        }
+        if (meta.rawSource !== rawSource) {
+            meta.rawSource = rawSource;
+            meta.lowerSource = rawSource.toLowerCase();
+        }
+    }
+    return meta;
+}
+
+/**
+ * Reads or computes normalized lowercase fields for a bookmarkCache item.
+ * @param {object} item
+ */
+function getBookmarkItemMeta(item) {
+    const rawTitle = item.title || '';
+    const rawUrl = item.url || '';
+
+    // Fast path if stateManager already pre-populated normalized fields and raw strings still match
+    let meta = bookmarkItemMetaCache.get(item);
+    if (!meta) {
+        const lowerTitle = typeof item._lowerTitle === 'string' ? item._lowerTitle : rawTitle.toLowerCase();
+        const domain = typeof item._domain === 'string' ? item._domain : extractDomain(rawUrl);
+        meta = {
+            rawTitle,
+            lowerTitle,
+            rawUrl,
+            domain,
+            lowerDomain: domain.toLowerCase(),
+        };
+        bookmarkItemMetaCache.set(item, meta);
+        return meta;
+    }
+
+    if (meta.rawTitle !== rawTitle) {
+        meta.rawTitle = rawTitle;
+        meta.lowerTitle = rawTitle.toLowerCase();
+    }
+    if (meta.rawUrl !== rawUrl) {
+        meta.rawUrl = rawUrl;
+        meta.domain = extractDomain(rawUrl);
+        meta.lowerDomain = meta.domain.toLowerCase();
+    }
+    return meta;
+}
+
+/**
+ * Returns a cached `id -> item` Map for the given `bookmarkCache` array.
+ * @param {Array} cache
+ * @returns {Map<string, object>}
+ */
+function getBookmarkIdMap(cache) {
+    let map = bookmarkArrayIdMapCache.get(cache);
+    if (!map || map.size !== cache.length) {
+        map = new Map();
+        for (let i = 0; i < cache.length; i++) {
+            const entry = cache[i];
+            map.set(entry.id, entry);
+        }
+        bookmarkArrayIdMapCache.set(cache, map);
+    }
+    return map;
+}
+
+// --- Batched DOM Write Helpers (Zero Redundant innerHTML / textContent Mutations) ---
+
+/** Incremented whenever search enters an active session from idle so cached `meta.isHidden` syncs once. */
+let searchSessionEpoch = 0;
+
+function toggleRowHiddenFast(item, meta, shouldHide) {
+    if (meta.isHiddenSyncedGen !== searchSessionEpoch) {
+        meta.isHidden = item.classList.contains('hidden');
+        meta.isHiddenSyncedGen = searchSessionEpoch;
+    }
+    if (meta.isHidden !== shouldHide) {
+        item.classList.toggle('hidden', shouldHide);
+        meta.isHidden = shouldHide;
+    }
+}
+
+function toggleClassIfNeeded(el, className, shouldHave) {
+    if (el.classList.contains(className) !== shouldHave) {
+        el.classList.toggle(className, shouldHave);
+    }
+}
+
+function restoreTitleElement(titleEl, meta) {
+    if (!titleEl) return;
+    const orig = titleEl.getAttribute('data-original-text');
+    if (orig !== null) {
+        titleEl.textContent = orig;
+        titleEl.removeAttribute('data-original-text');
+    }
+    if (meta) {
+        meta.lastHighlightKey = '';
+        meta.titlePool.mountedCount = 0;
+    }
+    dirtyHighlightedTitles.delete(titleEl);
+}
+
+/**
+ * Renders `<mark>` segments into `containerEl` using reusable `Text` and `<mark>`
+ * DOM nodes stored on `pool`, updating `.nodeValue` in place without invoking the
+ * HTML parser (`innerHTML`) or re-allocating elements across keystrokes.
+ */
+function renderHighlightNodesFromPool(containerEl, pool, rawText, intervals, markClass, trailingSuffix = '') {
+    const m = intervals.length;
+    while (pool.marks.length < m) {
+        const markEl = document.createElement('mark');
+        markEl.className = markClass;
+        const markText = document.createTextNode('');
+        markEl.appendChild(markText);
+        markEl._text = markText;
+        pool.marks.push(markEl);
+    }
+    while (pool.texts.length < m + 1) {
+        pool.texts.push(document.createTextNode(''));
+    }
+
+    pool.texts[0].nodeValue = rawText.slice(0, intervals[0].start);
+    for (let i = 0; i < m; i++) {
+        const seg = intervals[i];
+        pool.marks[i]._text.nodeValue = rawText.slice(seg.start, seg.end);
+        const nextStart = (i + 1 < m) ? intervals[i + 1].start : rawText.length;
+        const tailSlice = rawText.slice(seg.end, nextStart);
+        pool.texts[i + 1].nodeValue = (i + 1 === m && trailingSuffix)
+            ? (tailSlice + trailingSuffix)
+            : tailSlice;
+    }
+
+    const alreadyMounted = pool.mountedCount === m
+        && containerEl.firstChild === pool.texts[0]
+        && containerEl.childNodes.length === (2 * m + 1);
+
+    if (!alreadyMounted) {
+        const nodes = new Array(2 * m + 1);
+        nodes[0] = pool.texts[0];
+        for (let i = 0; i < m; i++) {
+            nodes[2 * i + 1] = pool.marks[i];
+            nodes[2 * i + 2] = pool.texts[i + 1];
+        }
+        containerEl.replaceChildren(...nodes);
+        pool.mountedCount = m;
+    }
+}
+
+function removeDomainBadge(item, meta) {
+    if (meta && meta.domainEl) {
+        if (meta.domainEl.parentNode) {
+            meta.domainEl.remove();
+        }
+        dirtyDomainBadges.delete(meta.domainEl);
+        meta.lastDomainHighlightKey = '';
+    } else if (!meta) {
+        const existing = item.querySelector('.matched-domain');
+        if (existing) {
+            existing.remove();
+            dirtyDomainBadges.delete(existing);
+        }
+    }
+}
+
+/**
+ * Applies or clears title `<mark>` highlighting and URL `.matched-domain` badge
+ * on a row using cached metadata and pooled DOM nodes (zero `innerHTML` writes).
+ */
+function applyRowHighlightAndDomainWrite(item, meta, plan, matches, titleMatches, showDomain, domainParentEl) {
+    const titleEl = meta.titleEl;
+    const hasKeywords = Boolean(plan && plan.hasKeywords);
+
+    if (matches && hasKeywords) {
+        if (titleEl) {
+            const stashedOrig = titleEl.getAttribute('data-original-text');
+            const hasOriginal = stashedOrig !== null;
+            if (!titleMatches) {
+                if (hasOriginal) {
+                    restoreTitleElement(titleEl, meta);
+                } else {
+                    meta.lastHighlightKey = '';
+                }
+            } else {
+                const originalTitle = hasOriginal ? stashedOrig : (titleEl.textContent || '');
+                const targetKey = `${plan.highlightKey}\u0000${originalTitle}`;
+
+                if (!(hasOriginal && meta.lastHighlightKey === targetKey)) {
+                    const intervals = findHighlightIntervals(originalTitle, plan);
+                    if (intervals) {
+                        renderHighlightNodesFromPool(titleEl, meta.titlePool, originalTitle, intervals, 'title-match');
+                        if (!hasOriginal) {
+                            titleEl.setAttribute('data-original-text', originalTitle);
+                        }
+                        meta.lastHighlightKey = targetKey;
+                        dirtyHighlightedTitles.add(titleEl);
+                    } else if (hasOriginal) {
+                        restoreTitleElement(titleEl, meta);
+                    } else {
+                        meta.lastHighlightKey = '';
+                    }
+                }
+            }
+        }
+
+        if (showDomain && meta.domain && domainParentEl) {
+            let domainEl = meta.domainEl;
+            if (!domainEl) {
+                domainEl = item.querySelector('.matched-domain');
+                if (!domainEl) {
+                    domainEl = document.createElement('div');
+                    domainEl.className = 'matched-domain';
+                }
+                meta.domainEl = domainEl;
+            }
+            const domainKey = `${plan.highlightKey}\u0000${meta.domain}`;
+            if (meta.lastDomainHighlightKey !== domainKey || !domainEl.firstChild) {
+                const domainIntervals = findHighlightIntervals(meta.domain, plan);
+                if (domainIntervals) {
+                    renderHighlightNodesFromPool(domainEl, meta.domainPool, meta.domain, domainIntervals, 'url-match', '...');
+                } else {
+                    domainEl.textContent = `${meta.domain}...`;
+                    meta.domainPool.mountedCount = 0;
+                }
+                meta.lastDomainHighlightKey = domainKey;
+            }
+            if (domainEl.parentNode !== domainParentEl) {
+                domainParentEl.appendChild(domainEl);
+            }
+            dirtyDomainBadges.add(domainEl);
+        } else if (meta.domainEl && meta.domainEl.parentNode) {
+            removeDomainBadge(item, meta);
+        }
+    } else if (!hasKeywords) {
+        restoreTitleElement(titleEl, meta);
+        if (meta.domainEl && meta.domainEl.parentNode) {
+            removeDomainBadge(item, meta);
+        }
+    } else {
+        if (meta.domainEl && meta.domainEl.parentNode) {
+            removeDomainBadge(item, meta);
+        }
+    }
+}
+
+/**
+ * O(K) cleanup of any remaining `<mark>` titles or `.matched-domain` badges
+ * (e.g. when switching from a keyword query to a pure `tag:` query or clearing search).
+ */
+function clearDirtyHighlights() {
+    if (dirtyHighlightedTitles.size > 0) {
+        for (const titleEl of dirtyHighlightedTitles) {
+            const orig = titleEl.getAttribute('data-original-text');
+            if (orig !== null) {
+                titleEl.textContent = orig;
+                titleEl.removeAttribute('data-original-text');
+            }
+        }
+        dirtyHighlightedTitles.clear();
+    }
+    if (dirtyDomainBadges.size > 0) {
+        for (const badgeEl of dirtyDomainBadges) {
+            if (badgeEl.parentNode) {
+                badgeEl.remove();
+            }
+        }
+        dirtyDomainBadges.clear();
+    }
+}
+
+function applyGroupHeaderWrite(op, hasKeywords) {
+    const { header, content, meta, visibleTabsCount, groupTitleMatches } = op;
+    const hasVisibleChildren = visibleTabsCount > 0;
+    toggleClassIfNeeded(header, 'hidden', !hasVisibleChildren && !groupTitleMatches);
+
+    if (!content) return;
+    const arrow = meta.arrowEl;
+    if ((hasVisibleChildren || groupTitleMatches) && hasKeywords) {
+        if (content.style.display !== 'block') content.style.display = 'block';
+        if (arrow) toggleClassIfNeeded(arrow, 'is-collapsed', false);
+        if (header.getAttribute('aria-expanded') !== 'true') {
+            header.setAttribute('aria-expanded', 'true');
+        }
+    } else if (!hasKeywords) {
+        const isCollapsed = header.getAttribute('data-collapsed') === 'true';
+        const desiredDisplay = isCollapsed ? 'none' : 'block';
+        if (content.style.display !== desiredDisplay) content.style.display = desiredDisplay;
+        if (arrow) toggleClassIfNeeded(arrow, 'is-collapsed', isCollapsed);
+        const desiredAria = (!isCollapsed).toString();
+        if (header.getAttribute('aria-expanded') !== desiredAria) {
+            header.setAttribute('aria-expanded', desiredAria);
+        }
+    }
+}
+
+// --- Read-Then-Write Section Passes ---
+
+function normalizeLowerKeywords(keywords) {
+    if (!Array.isArray(keywords) || keywords.length === 0) return EMPTY_ARRAY;
+    let allLowerStrings = true;
+    for (let i = 0; i < keywords.length; i++) {
+        const k = keywords[i];
+        if (typeof k !== 'string' || k.length === 0 || k !== k.toLowerCase()) {
+            allLowerStrings = false;
+            break;
+        }
+    }
+    if (allLowerStrings) return keywords;
+    const out = [];
+    for (let i = 0; i < keywords.length; i++) {
+        const k = keywords[i];
+        if (typeof k === 'string' && k.length > 0) {
+            out.push(k.toLowerCase());
+        }
+    }
+    return out;
+}
+
+function computeTabsAndGroupsPass(lowerKeywords) {
+    const tabElements = getTabElementsCache();
+    const groupHeaderElements = getGroupHeaderElementsCache();
+    const tabsCache = getTabCache();
+    const hasKeywords = lowerKeywords.length > 0;
+
+    const groupVisibility = new Map();
+    const visibleIds = new Set();
+    const tabOps = [];
+    let visibleCount = 0;
+
+    // Phase 1: Pure Read & Compute
+    for (const [tabId, item] of tabElements) {
+        const tab = tabsCache.get(tabId);
+        const meta = getTabRowMeta(item, tab, false);
+        const titleMatches = matchesLowerKeywords(meta.lowerTitle, lowerKeywords);
+        const urlMatches = matchesLowerKeywords(meta.lowerDomain, lowerKeywords);
+        const resolvedTabId = meta.parsedTabId;
+        const isExempt = hasKeywords && typeof resolvedTabId === 'number' && exemptionTracker.isExempt(resolvedTabId);
+        const matches = !hasKeywords || titleMatches || urlMatches || isExempt;
+        const urlOnlyMatch = hasKeywords && urlMatches && !titleMatches;
+        const groupId = meta.parsedGroupId;
+
+        if (matches) {
+            visibleCount++;
+            visibleIds.add(tabId);
+            if (groupId > 0) {
+                groupVisibility.set(groupId, (groupVisibility.get(groupId) || 0) + 1);
+            }
+        }
+
+        tabOps.push({ item, meta, matches, titleMatches, urlOnlyMatch });
+    }
+
+    const groupOps = [];
+    for (const [groupId, header] of groupHeaderElements) {
+        const content = header.nextElementSibling;
+        const meta = getGroupHeaderMeta(header);
+        const visibleTabsCount = groupVisibility.get(groupId) || 0;
+        const groupTitleMatches = matchesLowerKeywords(meta.lowerTitle, lowerKeywords);
+        groupOps.push({ header, content, meta, visibleTabsCount, groupTitleMatches });
+    }
+
+    return { visibleCount, visibleIds, tabOps, groupOps, hasKeywords };
+}
+
+function applyTabUrlMatchDataset(item, meta, urlOnlyMatch) {
+    if (urlOnlyMatch) {
+        if (!meta.appliedUrlMatch) {
+            item.setAttribute('data-url-match', 'true');
+            meta.appliedUrlMatch = true;
+        }
+        if (meta.appliedMatchedDomain !== meta.domain) {
+            item.setAttribute('data-matched-domain', meta.domain);
+            meta.appliedMatchedDomain = meta.domain;
+        }
+    } else if (meta.appliedUrlMatch) {
+        item.removeAttribute('data-url-match');
+        item.removeAttribute('data-matched-domain');
+        meta.appliedUrlMatch = false;
+        meta.appliedMatchedDomain = '';
+    }
+}
+
+function writeTabsAndGroupsPass(pass, plan, applyHighlights) {
+    const { tabOps, groupOps, visibleIds, hasKeywords } = pass;
+    lastVisibleCurrentTabIds = visibleIds;
+
+    for (let i = 0; i < tabOps.length; i++) {
+        const { item, meta, matches, titleMatches, urlOnlyMatch } = tabOps[i];
+        toggleRowHiddenFast(item, meta, !matches);
+        applyTabUrlMatchDataset(item, meta, urlOnlyMatch);
+
+        if (applyHighlights) {
+            applyRowHighlightAndDomainWrite(item, meta, plan, matches, titleMatches, urlOnlyMatch, meta.titleWrapper);
+        }
+    }
+
+    for (let i = 0; i < groupOps.length; i++) {
+        applyGroupHeaderWrite(groupOps[i], hasKeywords);
+    }
+}
+
+/**
+ * Filters current-window tabs and tab groups, returning the visible tab count.
+ * Exported for direct unit/integration callers.
+ * @param {readonly string[]} keywords
+ * @returns {number}
+ */
+function filterTabsAndGroups(keywords) {
+    searchSessionEpoch++;
+    const lowerKeywords = normalizeLowerKeywords(keywords);
+    if (lowerKeywords.length > 0) {
+        hasActiveDomFilter = true;
+    }
+    const pass = computeTabsAndGroupsPass(lowerKeywords);
+    writeTabsAndGroupsPass(pass, null, false);
+    return pass.visibleCount;
+}
+
+function computeOtherWindowsPass(lowerKeywords) {
+    const list = document.getElementById('other-windows-list');
+    if (!list) return null;
+
+    const otherTabsCache = getOtherTabCache();
+    const otherTabElements = getOtherTabElementsCache();
+    const groupHeaders = getOtherGroupHeaderElementsCache();
+    const windowFolders = getOtherWindowFolderElementsCache();
+
+    if (otherTabElements.size === 0 && windowFolders.size === 0) {
+        return null;
+    }
+
+    const hasKeywords = lowerKeywords.length > 0;
+    const visibleWindowCounts = new Map();
+    const visibleGroupCounts = new Map();
+    const tabOps = [];
+    let totalVisibleTabs = 0;
+
+    // Phase 1: Read & Compute
+    for (const [tabId, item] of otherTabElements) {
+        const tab = otherTabsCache.get(tabId);
+        const meta = getTabRowMeta(item, tab, true);
+        const titleMatches = matchesLowerKeywords(meta.lowerTitle, lowerKeywords);
+        const urlMatches = matchesLowerKeywords(meta.lowerDomain, lowerKeywords);
+        const resolvedTabId = meta.parsedTabId;
+        const isExempt = hasKeywords && typeof resolvedTabId === 'number' && exemptionTracker.isExempt(resolvedTabId);
+        const matches = !hasKeywords || titleMatches || urlMatches || isExempt;
+        const urlOnlyMatch = hasKeywords && urlMatches && !titleMatches;
+
+        if (matches) {
+            totalVisibleTabs++;
+            const wId = meta.resolvedWindowId;
+            if (wId !== undefined) {
+                visibleWindowCounts.set(wId, (visibleWindowCounts.get(wId) || 0) + 1);
+            }
+            const gId = meta.parsedDomGroupId;
+            if (gId !== undefined && gId > 0) {
+                visibleGroupCounts.set(gId, (visibleGroupCounts.get(gId) || 0) + 1);
+            }
+        }
+
+        tabOps.push({ item, meta, matches, titleMatches, urlOnlyMatch });
+    }
+
+    const groupOps = [];
+    for (const [groupId, header] of groupHeaders) {
+        const content = header.nextElementSibling;
+        if (!content || !content.classList.contains('tab-group-content')) continue;
+        const meta = getGroupHeaderMeta(header);
+        const visibleTabsCount = visibleGroupCounts.get(groupId) || 0;
+        const groupTitleMatches = matchesLowerKeywords(meta.lowerTitle, lowerKeywords);
+        groupOps.push({ header, content, meta, visibleTabsCount, groupTitleMatches });
+    }
+
+    const windowOps = [];
+    for (const [windowId, folder] of windowFolders) {
+        const content = folder.nextElementSibling;
+        if (!content || !content.classList.contains('folder-content')) continue;
+        const meta = getWindowFolderMeta(folder);
+        const windowCount = visibleWindowCounts.get(windowId) || 0;
+        windowOps.push({ folder, content, meta, windowCount });
+    }
+
+    return { totalVisibleTabs, tabOps, groupOps, windowOps, hasKeywords };
+}
+
+function writeOtherWindowsPass(pass, plan, applyHighlights) {
+    if (!pass) return 0;
+    const { totalVisibleTabs, tabOps, groupOps, windowOps, hasKeywords } = pass;
+
+    for (let i = 0; i < tabOps.length; i++) {
+        const { item, meta, matches, titleMatches, urlOnlyMatch } = tabOps[i];
+        toggleRowHiddenFast(item, meta, !matches);
+        applyTabUrlMatchDataset(item, meta, urlOnlyMatch);
+
+        if (applyHighlights) {
+            applyRowHighlightAndDomainWrite(item, meta, plan, matches, titleMatches, urlOnlyMatch, meta.titleWrapper);
+        }
+    }
+
+    for (let i = 0; i < groupOps.length; i++) {
+        applyGroupHeaderWrite(groupOps[i], hasKeywords);
+    }
+
+    for (let i = 0; i < windowOps.length; i++) {
+        const { folder, content, meta, windowCount } = windowOps[i];
+        const visible = windowCount > 0 || !hasKeywords;
+        toggleClassIfNeeded(folder, 'hidden', !visible);
+        toggleClassIfNeeded(content, 'hidden', !visible);
+
+        const icon = meta.iconEl;
+        if (windowCount > 0 && hasKeywords) {
+            if (content.style.display !== 'block') content.style.display = 'block';
+            if (icon) toggleClassIfNeeded(icon, 'is-collapsed', false);
+            if (folder.getAttribute('aria-expanded') !== 'true') {
+                folder.setAttribute('aria-expanded', 'true');
+            }
+        } else if (!hasKeywords) {
+            if (content.style.display !== 'none') content.style.display = 'none';
+            if (icon) toggleClassIfNeeded(icon, 'is-collapsed', true);
+            if (folder.getAttribute('aria-expanded') !== 'false') {
+                folder.setAttribute('aria-expanded', 'false');
+            }
+        }
+    }
+
+    return totalVisibleTabs;
+}
+
+function computeListSectionPass(containerId, itemClass, titleSelector, contentSelector, includeSource, lowerKeywords) {
+    const container = document.getElementById(containerId);
+    if (!container) return null;
+
+    const children = container.children;
+    if (children.length === 0) return null;
+
+    const hasKeywords = lowerKeywords.length > 0;
+    const rowOps = [];
+    let visibleCount = 0;
+
+    for (let i = 0; i < children.length; i++) {
+        const item = children[i];
+        if (!item.classList || !item.classList.contains(itemClass)) continue;
+
+        const meta = getListRowMeta(item, titleSelector, contentSelector);
+        const titleMatches = matchesLowerKeywords(meta.lowerTitle, lowerKeywords);
+        const urlMatches = matchesLowerKeywords(meta.lowerDomain, lowerKeywords);
+        const sourceMatches = includeSource ? matchesLowerKeywords(meta.lowerSource, lowerKeywords) : false;
+        const matches = !hasKeywords || titleMatches || sourceMatches || urlMatches;
+        const showDomain = Boolean(contentSelector) && hasKeywords && matches && urlMatches && !titleMatches;
+
+        if (matches && hasKeywords) {
+            visibleCount++;
+        }
+
+        rowOps.push({ item, meta, matches, titleMatches, showDomain });
+    }
+
+    if (rowOps.length === 0) return null;
+    return { container, rowOps, visibleCount, hasKeywords };
+}
+
+function writeListSectionPass(pass, plan, revealMode) {
+    if (!pass) return 0;
+    const { container, rowOps, visibleCount, hasKeywords } = pass;
+
+    for (let i = 0; i < rowOps.length; i++) {
+        const { item, meta, matches, titleMatches, showDomain } = rowOps[i];
+        toggleRowHiddenFast(item, meta, !matches);
+        applyRowHighlightAndDomainWrite(item, meta, plan, matches, titleMatches, showDomain, meta.contentEl);
+    }
+
+    if (revealMode === 'reading-list') {
+        const section = document.getElementById('reading-list-section');
+        if (section && hasKeywords && visibleCount > 0) {
+            toggleClassIfNeeded(container, 'collapsed', false);
+            const toggleBtn = document.getElementById('reading-list-toggle');
+            if (toggleBtn && toggleBtn.getAttribute('aria-expanded') !== 'true') {
+                toggleBtn.setAttribute('aria-expanded', 'true');
+            }
+        }
+    } else if (revealMode === 'search-reveal') {
+        toggleClassIfNeeded(container, 'search-reveal', hasKeywords && visibleCount > 0);
+    }
+
+    return visibleCount;
+}
+
+/**
+ * Hides all items in dynamic sections (`newswire-list` and `archive-list`) and
+ * removes any lingering `search-reveal` class (PR #223 edge case).
+ */
+function hideDynamicSections() {
+    searchSessionEpoch++;
+    for (const [listId, itemClass] of [['newswire-list', 'newswire-item'], ['archive-list', 'archive-item']]) {
+        const list = document.getElementById(listId);
+        if (!list) continue;
+        const children = list.children;
+        for (let i = 0; i < children.length; i++) {
+            const child = children[i];
+            if (child.classList && child.classList.contains(itemClass)) {
+                toggleClassIfNeeded(child, 'hidden', true);
+            }
+        }
+        toggleClassIfNeeded(list, 'search-reveal', false);
+    }
+}
+
+/**
+ * Called for `tag:` queries: hides tabs, groups, other windows, reading list,
+ * newswire, and archive wholesale so only matching tagged bookmarks are shown.
+ */
+function hideNonBookmarkSections() {
+    searchSessionEpoch++;
+    for (const item of getTabElementsCache().values()) {
+        toggleClassIfNeeded(item, 'hidden', true);
+    }
+    for (const [, header] of getGroupHeaderElementsCache()) {
+        toggleClassIfNeeded(header, 'hidden', true);
+    }
+    for (const item of getOtherTabElementsCache().values()) {
+        toggleClassIfNeeded(item, 'hidden', true);
+    }
+    for (const [, header] of getOtherGroupHeaderElementsCache()) {
+        toggleClassIfNeeded(header, 'hidden', true);
+    }
+    for (const [, folder] of getOtherWindowFolderElementsCache()) {
+        toggleClassIfNeeded(folder, 'hidden', true);
+        const content = folder.nextElementSibling;
+        if (content && content.classList.contains('folder-content')) {
+            toggleClassIfNeeded(content, 'hidden', true);
+        }
+    }
+    const rl = document.getElementById('reading-list');
+    if (rl) {
+        const children = rl.children;
+        for (let i = 0; i < children.length; i++) {
+            const child = children[i];
+            if (child.classList && child.classList.contains('reading-list-item')) {
+                toggleClassIfNeeded(child, 'hidden', true);
+            }
+        }
+    }
+    hideDynamicSections();
+}
+
+// --- Bookmark Filtering & Fast Tag Resolution ---
+
+/**
+ * Resolves the exact Set of bookmark IDs matching all required lowercase tag names
+ * in O(#tags + #tagged_bookmarks), avoiding 1,200 per-bookmark tag lookups.
+ * Falls back to null when `requiredTags` is empty.
+ *
+ * @param {readonly string[]} requiredTags
+ * @returns {Set<string>|null}
+ */
+function resolveTaggedBookmarkIdSet(requiredTags) {
+    if (!requiredTags || requiredTags.length === 0) return null;
+
+    const allTags = tagManager.getAllTags();
+    if (!allTags || allTags.length === 0) return new Set();
+
+    /** @type {Set<string>|null} */
+    let intersected = null;
+
+    for (let i = 0; i < requiredTags.length; i++) {
+        const reqLower = String(requiredTags[i]).toLowerCase();
+        const matchingTagIds = [];
+        for (let j = 0; j < allTags.length; j++) {
+            if (allTags[j].name.toLowerCase() === reqLower) {
+                matchingTagIds.push(allTags[j].id);
+            }
+        }
+        if (matchingTagIds.length === 0) {
+            return new Set();
+        }
+
+        const idsForThisName = new Set();
+        for (let j = 0; j < matchingTagIds.length; j++) {
+            const bIds = tagManager.getBookmarkIdsForTag(matchingTagIds[j]);
+            for (let k = 0; k < bIds.length; k++) {
+                idsForThisName.add(String(bIds[k]));
+            }
+        }
+
+        if (idsForThisName.size === 0) {
+            return new Set();
+        }
+
+        if (intersected === null) {
+            intersected = idsForThisName;
+        } else {
+            for (const id of intersected) {
+                if (!idsForThisName.has(id)) {
+                    intersected.delete(id);
+                }
+            }
+            if (intersected.size === 0) {
+                return intersected;
+            }
+        }
+    }
+
+    return intersected || new Set();
+}
+
+function setsEqual(a, b) {
+    if (!a || !b || a.size !== b.size) return false;
+    for (const val of a) {
+        if (!b.has(val)) return false;
+    }
+    return true;
+}
+
+function filterTreeByIds(nodes, visibleIds) {
+    const result = [];
+    for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
+        if (!visibleIds.has(node.id)) continue;
+
+        if (node.children) {
+            const origChildren = node.children;
+            const filteredChildren = filterTreeByIds(origChildren, visibleIds);
+            let allUnchanged = filteredChildren.length === origChildren.length;
+            if (allUnchanged) {
+                for (let k = 0; k < filteredChildren.length; k++) {
+                    if (filteredChildren[k] !== origChildren[k]) {
+                        allUnchanged = false;
+                        break;
+                    }
+                }
+            }
+            if (allUnchanged) {
+                result.push(node);
+            } else {
+                result.push({
+                    ...node,
+                    children: filteredChildren,
+                });
+            }
+        } else {
+            result.push(node);
+        }
+    }
+    return result;
+}
+
+function computeRegexSignature(regexes) {
+    if (!regexes || regexes.length === 0) return '';
+    if (regexes.length === 1) return regexes[0].source;
+    let sig = '';
+    for (let i = 0; i < regexes.length; i++) {
+        sig += (i > 0 ? '\u0001' : '') + regexes[i].source;
+    }
+    return sig;
+}
+
+function renderFilteredBookmarkTree(tree, visibleIds, regexes, matchCount, highlightKey = null) {
+    if (!tree || !tree[0] || !tree[0].children) return 0;
+
+    const resolvedKey = highlightKey !== null ? highlightKey : computeRegexSignature(regexes);
+    const sameVisibleSet = tree === lastSourceTreeRef
+        && lastFilteredBookmarkTree !== null
+        && setsEqual(visibleIds, lastVisibleBookmarkIds);
+
+    const container = getBookmarkListContainer();
+
+    // If the exact same bookmark node set AND highlight pattern is already rendered, skip re-rendering
+    if (
+        sameVisibleSet
+        && resolvedKey === lastRenderedBookmarkHighlightKey
+        && container
+        && container.childNodes.length > 0
+    ) {
+        return matchCount;
+    }
+
+    let filteredTree;
+    if (sameVisibleSet) {
+        filteredTree = lastFilteredBookmarkTree;
+    } else {
+        filteredTree = filterTreeByIds(tree[0].children, visibleIds);
+        lastSourceTreeRef = tree;
+        lastVisibleBookmarkIds = visibleIds;
+        lastFilteredBookmarkTree = filteredTree;
+    }
+
+    lastRenderedBookmarkHighlightKey = resolvedKey;
+
+    if (container) {
+        ui.renderBookmarks(filteredTree, container, '1', () => {
+            document.dispatchEvent(new CustomEvent('refreshBookmarksRequired'));
+        }, { forceExpandAll: true, highlightRegexes: regexes });
+    }
+
+    return matchCount;
+}
+
+/**
+ * Core bookmark filter returning either a synchronous count (when bookmark tree is
+ * already cached in memory) or a Promise<number> (only on cold `api.getBookmarkTree()`).
+ */
+function runFilterBookmarks(lowerKeywords, regexes, lowerTags, thisGeneration, highlightKey = null) {
+    if (lowerKeywords.length === 0 && lowerTags.length === 0) {
+        lastFilteredBookmarkTree = null;
+        lastVisibleBookmarkIds = null;
+        lastSourceTreeRef = null;
+        lastRenderedBookmarkHighlightKey = null;
+        if (isFiltering) {
+            isFiltering = false;
+            document.dispatchEvent(new CustomEvent('refreshBookmarksRequired'));
+        }
+        return 0;
+    }
+
+    isFiltering = true;
+
+    const cache = state.getBookmarkCache();
+    if (!cache || cache.length === 0) {
+        return 0;
+    }
+
+    if (cache !== fallbackBookmarkCacheRef) {
+        fallbackBookmarkCacheRef = cache;
+        fallbackBookmarkTreeCache = null;
+    }
+
+    const hasKeywords = lowerKeywords.length > 0;
+    const hasTags = lowerTags.length > 0;
+    const hasFastTagIndex = hasTags
+        && typeof tagManager.getAllTags === 'function'
+        && typeof tagManager.getBookmarkIdsForTag === 'function';
+    const taggedIdSet = hasFastTagIndex ? resolveTaggedBookmarkIdSet(lowerTags) : null;
+
+    if (taggedIdSet && taggedIdSet.size === 0) {
+        const container = getBookmarkListContainer();
+        if (container && thisGeneration === bookmarkSearchGeneration) {
+            container.replaceChildren();
+        }
+        lastFilteredBookmarkTree = null;
+        lastVisibleBookmarkIds = null;
+        lastRenderedBookmarkHighlightKey = null;
+        return 0;
+    }
+
+    const matchingItems = [];
+    for (let i = 0; i < cache.length; i++) {
+        const item = cache[i];
+        if (item.type !== 'bookmark') continue;
+
+        if (taggedIdSet) {
+            if (!taggedIdSet.has(String(item.id))) continue;
+        } else if (hasTags) {
+            const itemTagNames = tagManager.getTagsForBookmark(item.id).map((t) => t.name);
+            if (!bookmarkMatchesTags(itemTagNames, lowerTags)) continue;
+        }
+
+        if (hasKeywords) {
+            const meta = getBookmarkItemMeta(item);
+            const kwOk = matchesLowerKeywords(meta.lowerTitle, lowerKeywords)
+                || matchesLowerKeywords(meta.lowerDomain, lowerKeywords);
+            if (!kwOk) continue;
+        }
+
+        matchingItems.push(item);
+    }
+
+    if (matchingItems.length === 0) {
+        const container = getBookmarkListContainer();
+        if (container && thisGeneration === bookmarkSearchGeneration) {
+            container.replaceChildren();
+        }
+        lastFilteredBookmarkTree = null;
+        lastVisibleBookmarkIds = null;
+        lastRenderedBookmarkHighlightKey = null;
+        return 0;
+    }
+
+    const visibleIds = new Set();
+    const cacheMap = getBookmarkIdMap(cache);
+
+    for (let i = 0; i < matchingItems.length; i++) {
+        const item = matchingItems[i];
+        visibleIds.add(item.id);
+        let parentId = item.parentId;
+        while (parentId && cacheMap.has(parentId)) {
+            if (visibleIds.has(parentId)) break; // Ancestor chain already collected
+            visibleIds.add(parentId);
+            parentId = cacheMap.get(parentId).parentId;
+        }
+    }
+
+    const cachedTree = state.getBookmarkTreeFromCache() || fallbackBookmarkTreeCache;
+    if (cachedTree) {
+        return renderFilteredBookmarkTree(cachedTree, visibleIds, regexes, matchingItems.length, highlightKey);
+    }
+
+    return api.getBookmarkTree().then((fetchedTree) => {
+        if (cache === fallbackBookmarkCacheRef) {
+            fallbackBookmarkTreeCache = fetchedTree;
+        }
+        if (thisGeneration !== bookmarkSearchGeneration) {
+            return -1; // Stale async completion sentinel
+        }
+        return renderFilteredBookmarkTree(fetchedTree, visibleIds, regexes, matchingItems.length, highlightKey);
+    });
+}
+
+/**
+ * Filters bookmarks using the in-memory cache and renders the pruned bookmark tree.
+ * Exported for direct callers.
+ * @param {string[]} keywords
+ * @param {RegExp[]} [regexes=[]]
+ * @param {string[]} [tags=[]]
+ * @returns {Promise<number>}
+ */
+async function filterBookmarks(keywords, regexes = [], tags = []) {
+    const thisGeneration = ++bookmarkSearchGeneration;
+    const lowerKeywords = normalizeLowerKeywords(keywords);
+    const lowerTags = normalizeLowerKeywords(tags);
+    const res = runFilterBookmarks(lowerKeywords, regexes, lowerTags, thisGeneration);
+    if (typeof res === 'number') {
+        return res < 0 ? 0 : res;
+    }
+    const resolved = await res;
+    return resolved < 0 ? 0 : resolved;
+}
+
+function dispatchSearchResultUpdated(totalTabSideCount, bookmarkCount, pinCandidateTabIds) {
+    hasPendingLoadingUI = false;
+    document.dispatchEvent(new CustomEvent('searchResultUpdated', {
+        detail: {
+            tabCount: totalTabSideCount,
+            bookmarkCount,
+            pinCandidateTabIds,
+        },
+    }));
+}
+
+// --- Primary Search Orchestration ---
+
+async function handleSearch() {
+    cancelScheduledInputSearch();
+
+    const searchBox = getSearchBox();
+    const rawValue = searchBox ? searchBox.value : '';
+    exemptionTracker.syncQuery(rawValue);
+
+    const plan = compileSearchQueryPlan(rawValue);
+
+    // Fast idle short-circuit: updateTabList() and refreshBookmarks() invoke handleSearch()
+    // on every browser event even when the search box is empty. When no filter, highlight,
+    // or loading state is active, return immediately in O(1) without touching 1,500+ DOM nodes.
+    if (plan.isEmpty) {
+        const thisGen = ++bookmarkSearchGeneration;
+        if (!hasActiveDomFilter && !isFiltering) {
+            const resultCountEl = getSearchResultCountEl();
+            const noResultsEl = getNoSearchResultsEl();
+            const uiNeedsReset = hasPendingLoadingUI
+                || Boolean(resultCountEl && !resultCountEl.classList.contains('hidden'))
+                || Boolean(noResultsEl && !noResultsEl.classList.contains('hidden'));
+            if (uiNeedsReset) {
+                lastStaticCounts = {
+                    tabCount: 0,
+                    otherWindowsTabCount: 0,
+                    readingListCount: 0,
+                    bookmarkCount: 0,
+                    pinCandidateTabIds: [],
+                };
+                lastVisibleCurrentTabIds = new Set();
+                dispatchSearchResultUpdated(0, 0, []);
+            }
+            return;
+        }
+
+        // Transitioning from active search -> empty idle state:
+        searchSessionEpoch++;
+        // Phase 1: Read all non-bookmark sections
+        const tabsPass = computeTabsAndGroupsPass(EMPTY_ARRAY);
+        const otherWinPass = computeOtherWindowsPass(EMPTY_ARRAY);
+        const rlPass = computeListSectionPass('reading-list', 'reading-list-item', '.reading-list-title', '.reading-list-content', false, EMPTY_ARRAY);
+        const nwPass = computeListSectionPass('newswire-list', 'newswire-item', '.newswire-item__title', null, true, EMPTY_ARRAY);
+        const archPass = computeListSectionPass('archive-list', 'archive-item', '.archive-item-title', '.archive-item-content', false, EMPTY_ARRAY);
+
+        // Phase 2: Batch write restorations
+        writeTabsAndGroupsPass(tabsPass, plan, true);
+        writeOtherWindowsPass(otherWinPass, plan, true);
+        writeListSectionPass(rlPass, plan, 'reading-list');
+        writeListSectionPass(nwPass, plan, 'search-reveal');
+        writeListSectionPass(archPass, plan, 'search-reveal');
+        clearDirtyHighlights();
+
+        // Mark DOM clean BEFORE dispatching refreshBookmarksRequired so its follow-up handleSearch() short-circuits
+        hasActiveDomFilter = false;
+        runFilterBookmarks(EMPTY_ARRAY, EMPTY_ARRAY, EMPTY_ARRAY, thisGen);
+
+        lastStaticCounts = {
+            tabCount: tabsPass.visibleCount,
+            otherWindowsTabCount: otherWinPass ? otherWinPass.totalVisibleTabs : 0,
+            readingListCount: 0,
+            bookmarkCount: 0,
+            pinCandidateTabIds: [],
+        };
+        dispatchSearchResultUpdated(
+            tabsPass.visibleCount + (otherWinPass ? otherWinPass.totalVisibleTabs : 0),
+            0,
+            []
+        );
+        return;
+    }
+
+    // Non-empty query (keyword and/or tag: filter)
+    const thisGen = ++bookmarkSearchGeneration;
+    if (!hasActiveDomFilter) {
+        searchSessionEpoch++;
+        hasActiveDomFilter = true;
+    }
+
+    const lowerKeywords = plan.uniqueKeywords;
     let tabCount = 0;
     let otherWindowsTabCount = 0;
     let readingListCount = 0;
     let newswireCount = 0;
     let archiveCount = 0;
     let pinCandidateTabIds = [];
-    if (filterPanelSections) {
-        // 一般/關鍵字查詢:照舊過濾分頁、其他視窗、閱讀清單、快訊、封存
-        tabCount = filterTabsAndGroups(keywords);
-        otherWindowsTabCount = filterOtherWindowsTabs(keywords);
-        readingListCount = filterReadingList(keywords, regexes);
-        newswireCount = filterNewswire(keywords, regexes);
-        archiveCount = filterArchive(keywords, regexes);
-        if (keywords.length > 0) {
+
+    if (plan.filterPanelSections) {
+        // Phase 1: Pure DOM/Cache Read & Match Compute across all sections
+        const tabsPass = computeTabsAndGroupsPass(lowerKeywords);
+        const otherWinPass = computeOtherWindowsPass(lowerKeywords);
+        const rlPass = computeListSectionPass('reading-list', 'reading-list-item', '.reading-list-title', '.reading-list-content', false, lowerKeywords);
+        const nwPass = computeListSectionPass('newswire-list', 'newswire-item', '.newswire-item__title', null, true, lowerKeywords);
+        const archPass = computeListSectionPass('archive-list', 'archive-item', '.archive-item-title', '.archive-item-content', false, lowerKeywords);
+
+        // Phase 2: Batched DOM Writes (visibility + highlights in a single write sweep)
+        writeTabsAndGroupsPass(tabsPass, plan, true);
+        otherWindowsTabCount = writeOtherWindowsPass(otherWinPass, plan, true);
+        readingListCount = writeListSectionPass(rlPass, plan, 'reading-list');
+        newswireCount = writeListSectionPass(nwPass, plan, 'search-reveal');
+        archiveCount = writeListSectionPass(archPass, plan, 'search-reveal');
+        tabCount = tabsPass.visibleCount;
+
+        if (plan.hasKeywords && lastVisibleCurrentTabIds.size > 0) {
             const { tabIdsToExtract, canExtract } = selectPinWorkingSetTabs(
                 Array.from(getTabCache().values()),
                 lastVisibleCurrentTabIds
@@ -64,793 +1423,135 @@ async function handleSearch() {
             }
         }
     } else {
-        // tag: 查詢:標籤只屬書籤,其餘區塊整批隱藏
+        // `tag:` query: tags apply exclusively to bookmarks; hide all other sections
+        lastVisibleCurrentTabIds = new Set();
         hideNonBookmarkSections();
+        clearDirtyHighlights();
     }
 
-    const bookmarkCount = await filterBookmarks(keywords, regexes, tags);
+    const bookmarkResult = runFilterBookmarks(
+        lowerKeywords,
+        plan.bookmarkHighlightRegexes,
+        plan.tags,
+        thisGen,
+        plan.highlightKey
+    );
 
-    // 高亮匹配文字
-    if (keywords.length > 0) {
-        highlightMatches(regexes);
-    } else {
-        clearHighlights();
-    }
-
-    // 快取靜態區塊計數:動態區塊(archive/newswire)重繪後的輕量 refilter
-    // 只重算那兩區,其餘沿用本輪結果(review PR #223)。
-    lastStaticCounts = { tabCount, otherWindowsTabCount, readingListCount, bookmarkCount, pinCandidateTabIds };
-
-    const event = new CustomEvent('searchResultUpdated', {
-        detail: {
-            tabCount: tabCount + otherWindowsTabCount + readingListCount + newswireCount + archiveCount,
+    if (typeof bookmarkResult === 'number') {
+        const bookmarkCount = bookmarkResult < 0 ? 0 : bookmarkResult;
+        lastStaticCounts = {
+            tabCount,
+            otherWindowsTabCount,
+            readingListCount,
             bookmarkCount,
             pinCandidateTabIds,
-        }
-    });
-    document.dispatchEvent(event);
+        };
+        dispatchSearchResultUpdated(
+            tabCount + otherWindowsTabCount + readingListCount + newswireCount + archiveCount,
+            bookmarkCount,
+            pinCandidateTabIds
+        );
+        return;
+    }
+
+    const resolvedBookmarkCount = await bookmarkResult;
+    if (resolvedBookmarkCount < 0 || thisGen !== bookmarkSearchGeneration) {
+        return; // Superseded by a newer search while awaiting getBookmarkTree()
+    }
+
+    lastStaticCounts = {
+        tabCount,
+        otherWindowsTabCount,
+        readingListCount,
+        bookmarkCount: resolvedBookmarkCount,
+        pinCandidateTabIds,
+    };
+    dispatchSearchResultUpdated(
+        tabCount + otherWindowsTabCount + readingListCount + newswireCount + archiveCount,
+        resolvedBookmarkCount,
+        pinCandidateTabIds
+    );
 }
 
-// 靜態區塊(不會在搜尋中自行重繪者)的最近一輪計數,供輕量 refilter 沿用。
-let lastStaticCounts = { tabCount: 0, otherWindowsTabCount: 0, readingListCount: 0, bookmarkCount: 0, pinCandidateTabIds: [] };
-/** @type {Set<number>} 可見本視窗分頁 ID 快取，供 selectPinWorkingSetTabs 計算釘選工作集 */
-let lastVisibleCurrentTabIds = new Set();
-
 /**
- * 動態區塊輕量 refilter(BASE-025;review PR #223 效能建議):
- * archive/newswire 在搜尋作用中重繪(快訊即時 prepend、封存 storage 刷新)時,
- * 只重跑這兩區的過濾——完整 handleSearch 會連帶把整棵書籤樹砍掉重繪,
- * 與這兩區的重繪毫無關係。計數沿用 lastStaticCounts 重發 searchResultUpdated。
+ * Lightweight dynamic-section re-filter (BASE-025; PR #223):
+ * When archive/newswire re-renders during an active search, only re-filter those
+ * two sections and reuse `lastStaticCounts` without touching bookmarks or tabs.
  */
 function refilterDynamicSections() {
-    const { keywords, tags } = parseSearchQuery(ui.searchBox.value.trim());
-    const { filterPanelSections } = searchScope({ keywords, tags });
+    const searchBox = getSearchBox();
+    const plan = compileSearchQueryPlan(searchBox ? searchBox.value : '');
+    if (plan.isEmpty) return;
 
     let newswireCount = 0;
     let archiveCount = 0;
-    if (filterPanelSections) {
-        const regexes = keywords.map(keyword => new RegExp(`(${escapeRegExp(keyword)})`, 'gi'));
-        newswireCount = filterNewswire(keywords, regexes);
-        archiveCount = filterArchive(keywords, regexes);
+    if (plan.filterPanelSections) {
+        const nwPass = computeListSectionPass('newswire-list', 'newswire-item', '.newswire-item__title', null, true, plan.uniqueKeywords);
+        const archPass = computeListSectionPass('archive-list', 'archive-item', '.archive-item-title', '.archive-item-content', false, plan.uniqueKeywords);
+        newswireCount = writeListSectionPass(nwPass, plan, 'search-reveal');
+        archiveCount = writeListSectionPass(archPass, plan, 'search-reveal');
     } else {
-        // tag: 查詢作用中:重繪出的新列一樣整批隱藏
         hideDynamicSections();
     }
 
     const { tabCount, otherWindowsTabCount, readingListCount, bookmarkCount, pinCandidateTabIds } = lastStaticCounts;
-    document.dispatchEvent(new CustomEvent('searchResultUpdated', {
-        detail: {
-            tabCount: tabCount + otherWindowsTabCount + readingListCount + newswireCount + archiveCount,
-            bookmarkCount,
-            pinCandidateTabIds,
-        }
-    }));
+    dispatchSearchResultUpdated(
+        tabCount + otherWindowsTabCount + readingListCount + newswireCount + archiveCount,
+        bookmarkCount,
+        pinCandidateTabIds
+    );
 }
 
-/**
- * 隱藏動態區塊全部項目並清掉 search-reveal(review PR #223 邊界情境:
- * 關鍵字命中收合區→search-reveal 撐開後,追加 tag: 切到隱藏分支,
- * 若不清 reveal 會殘留「展開但全空」直到下一輪關鍵字查詢)。
- */
-function hideDynamicSections() {
-    for (const listId of ['newswire-list', 'archive-list']) {
-        const list = document.getElementById(listId);
-        if (!list) continue;
-        list.querySelectorAll(listId === 'newswire-list' ? '.newswire-item' : '.archive-item')
-            .forEach(i => i.classList.add('hidden'));
-        list.classList.remove('search-reveal');
-    }
-}
-
-// --- Shared per-item highlight helpers (BASE-025) ---
-// The tab path keeps its own _refs-based variant; list-style sections
-// (readingList / archive / newswire) share these.
-
-/** Highlight a title element in place, remembering the original text. */
-function highlightTitleEl(titleEl, regexes) {
-    if (!titleEl || regexes.length === 0) return;
-    const originalTitle = titleEl.dataset.originalText || titleEl.textContent;
-    const highlighted = highlightText(originalTitle, regexes, 'title');
-    if (highlighted !== originalTitle) {
-        titleEl.innerHTML = highlighted; // highlightText escapes EVERY segment
-        if (!titleEl.dataset.originalText) titleEl.dataset.originalText = originalTitle;
-    }
-}
-
-/** Restore a highlighted title element to its original text. */
-function clearTitleEl(titleEl) {
-    if (titleEl && titleEl.dataset.originalText) {
-        titleEl.textContent = titleEl.dataset.originalText;
-        delete titleEl.dataset.originalText;
-    }
-}
-
-/** Show (or remove) the highlighted matched-domain line under an item. */
-function setMatchedDomainEl(item, parentEl, domain, regexes) {
-    const existing = item.querySelector('.matched-domain');
-    if (existing) existing.remove();
-    if (!domain || !parentEl) return;
-    const domainElement = document.createElement('div');
-    domainElement.className = 'matched-domain';
-    domainElement.innerHTML = highlightText(domain, regexes, 'url') + '...';
-    parentEl.appendChild(domainElement);
-}
-
-/**
- * 過濾封存區項目(BASE-025):比對標題與網域、反白標題、URL 命中時附
- * matched-domain;搜尋命中時以 search-reveal 蓋過收合(不動收合狀態機)。
- * snooze 與封存項同列表一起過濾。
- * @returns {number} 有搜尋時的可見項目數
- */
-function filterArchive(keywords, regexes = []) {
-    const container = document.getElementById('archive-list');
-    if (!container) return 0;
-    const items = container.querySelectorAll('.archive-item');
-    if (items.length === 0) return 0;
-
-    let visibleCount = 0;
-    items.forEach(item => {
-        const title = item.dataset.title || '';
-        const domain = extractDomain(item.dataset.url || '');
-        const titleMatches = matchesAnyKeyword(title, keywords);
-        const urlMatches = matchesAnyKeyword(domain, keywords);
-        const matches = keywords.length === 0 || titleMatches || urlMatches;
-        item.classList.toggle('hidden', !matches);
-
-        const titleEl = item.querySelector('.archive-item-title');
-        if (matches && keywords.length > 0) {
-            visibleCount++;
-            highlightTitleEl(titleEl, regexes);
-            setMatchedDomainEl(
-                item,
-                (urlMatches && !titleMatches) ? item.querySelector('.archive-item-content') : null,
-                domain,
-                regexes
-            );
-        } else if (keywords.length === 0) {
-            clearTitleEl(titleEl);
-            setMatchedDomainEl(item, null, '', regexes);
-        }
-    });
-
-    container.classList.toggle('search-reveal', keywords.length > 0 && visibleCount > 0);
-    return visibleCount;
-}
-
-// --- Shared Filter Helpers ---
-
-/**
- * 過濾單一 tab item 並設置匹配狀態
- * @param {HTMLElement} item - Tab DOM 元素
- * @param {Object} tab - Tab 資料 (from cache)
- * @param {string[]} keywords - 搜尋關鍵字
- * @returns {{matches: boolean, groupId: number|undefined}} 匹配結果
- */
-function filterTabItem(item, tab, keywords) {
-    let title, url, groupId, tabId;
-    if (tab) {
-        title = tab.title;
-        url = tab.url;
-        groupId = tab.groupId;
-        tabId = tab.id;
-    } else {
-        // Fallback to DOM if not in cache
-        const titleElement = item._refs ? item._refs.title : item.querySelector('.tab-title');
-        title = titleElement ? titleElement.textContent : '';
-        url = item.dataset.url || '';
-        if (item.dataset.groupId) {
-            groupId = parseInt(item.dataset.groupId);
-        }
-        if (item.dataset.tabId) {
-            tabId = parseInt(item.dataset.tabId, 10);
-        }
-    }
-
-    const domain = extractDomain(url);
-    const titleMatches = matchesAnyKeyword(title, keywords);
-    const urlMatches = matchesAnyKeyword(domain, keywords);
-    const isExempt = keywords.length > 0 && typeof tabId === 'number' && exemptionTracker.isExempt(tabId);
-    const matches = titleMatches || urlMatches || isExempt;
-
-    item.classList.toggle('hidden', !matches);
-
-    // 標記是否為 URL 匹配，稍後用於顯示 domain
-    if (urlMatches && !titleMatches) {
-        item.dataset.urlMatch = 'true';
-        item.dataset.matchedDomain = domain;
-    } else {
-        delete item.dataset.urlMatch;
-        delete item.dataset.matchedDomain;
-    }
-
-    return { matches, groupId };
-}
-
-/**
- * 更新群組 header 的可見性與展開/收合狀態
- * @param {HTMLElement} header - Group header 元素
- * @param {HTMLElement} content - Group content 元素
- * @param {number} visibleTabsCount - 可見 tab 數量
- * @param {string[]} keywords - 搜尋關鍵字
- */
-function updateGroupVisibility(header, content, visibleTabsCount, keywords) {
-    const titleElement = header.querySelector('.tab-group-title');
-    const title = titleElement ? titleElement.textContent : '';
-    const groupTitleMatches = matchesAnyKeyword(title, keywords);
-    const hasVisibleChildren = visibleTabsCount > 0;
-
-    header.classList.toggle('hidden', !hasVisibleChildren && !groupTitleMatches);
-
-    const arrow = header.querySelector('.tab-group-arrow');
-    if ((hasVisibleChildren || groupTitleMatches) && keywords.length > 0) {
-        // 搜尋時展開群組（需使用 inline style 以覆蓋 tabRenderer 設定的 style.display）
-        content.style.display = 'block';
-        if (arrow) arrow.classList.remove('is-collapsed');
-        header.setAttribute('aria-expanded', 'true');
-    } else if (keywords.length === 0) {
-        // 無搜尋時恢復原狀態
-        const isCollapsed = header.dataset.collapsed === 'true';
-        content.style.display = isCollapsed ? 'none' : 'block';
-        if (arrow) arrow.classList.toggle('is-collapsed', isCollapsed);
-        header.setAttribute('aria-expanded', (!isCollapsed).toString());
-    }
-}
-
-// 過濾分頁和群組，回傳可見分頁數量
-function filterTabsAndGroups(keywords) {
-    const tabElements = getTabElementsCache();
-    const groupHeaderElements = getGroupHeaderElementsCache();
-    const tabsCache = getTabCache();
-    const groupVisibility = new Map();
-    const visibleIds = new Set();
-
-    let visibleCount = 0;
-
-    for (const [tabId, item] of tabElements) {
-        const tab = tabsCache.get(tabId);
-        const { matches, groupId } = filterTabItem(item, tab, keywords);
-
-        if (matches) {
-            visibleCount++;
-            visibleIds.add(tabId);
-            if (groupId > 0) {
-                groupVisibility.set(groupId, (groupVisibility.get(groupId) || 0) + 1);
-            }
-        }
-    }
-
-    lastVisibleCurrentTabIds = visibleIds;
-
-    for (const [groupId, header] of groupHeaderElements) {
-        const content = header.nextElementSibling;
-        const visibleTabsCount = groupVisibility.get(groupId) || 0;
-        updateGroupVisibility(header, content, visibleTabsCount, keywords);
-    }
-
-    return visibleCount;
-}
-
-// 過濾其他視窗的分頁（使用共用 filter helpers，優化版本使用快取迭代）
-function filterOtherWindowsTabs(keywords) {
-    const list = document.getElementById('other-windows-list');
-    if (!list) return 0;
-
-    const otherTabsCache = getOtherTabCache();
-    const otherTabElements = getOtherTabElementsCache();
-
-    // 追蹤可見性計數：ID -> 可見分頁數量
-    const visibleWindowCounts = new Map();
-    const visibleGroupCounts = new Map();
-    let totalVisibleTabs = 0;
-
-    // 1. 使用快取高效過濾分頁（避免巢狀 DOM 查詢）
-    for (const [tabId, item] of otherTabElements) {
-        const tab = otherTabsCache.get(tabId);
-        // 即使 cache miss，filterTabItem 內有 fallback 邏輯從 DOM 讀取資料
-        const { matches } = filterTabItem(item, tab, keywords);
-
-        if (matches) {
-            totalVisibleTabs++;
-            // 從 DOM dataset 取得 windowId，確保與 DOM 結構同步
-            const itemWindowId = item.closest('.folder-content')?.previousElementSibling?.dataset?.windowId;
-            if (itemWindowId) {
-                const wId = parseInt(itemWindowId, 10);
-                if (!isNaN(wId)) {
-                    visibleWindowCounts.set(wId, (visibleWindowCounts.get(wId) || 0) + 1);
-                }
-            }
-            // 從 DOM dataset 取得 groupId
-            const groupIdStr = item.dataset.groupId;
-            if (groupIdStr) {
-                const gId = parseInt(groupIdStr, 10);
-                if (!isNaN(gId) && gId > 0) {
-                    visibleGroupCounts.set(gId, (visibleGroupCounts.get(gId) || 0) + 1);
-                }
-            }
-        }
-    }
-
-    // 2. 更新分頁群組 Header（使用 Cache 避免 DOM 查詢）
-    const groupHeaders = getOtherGroupHeaderElementsCache();
-    for (const [groupId, header] of groupHeaders) {
-        const content = header.nextElementSibling;
-        if (!content || !content.classList.contains('tab-group-content')) continue;
-
-        const visibleTabsCount = visibleGroupCounts.get(groupId) || 0;
-        updateGroupVisibility(header, content, visibleTabsCount, keywords);
-    }
-
-    // 3. 更新視窗資料夾（使用 Cache 避免 DOM 查詢）
-    const windowFolders = getOtherWindowFolderElementsCache();
-    for (const [windowId, folder] of windowFolders) {
-        const content = folder.nextElementSibling;
-        if (!content || !content.classList.contains('folder-content')) continue;
-
-        const windowCount = visibleWindowCounts.get(windowId) || 0;
-
-        const visible = windowCount > 0 || keywords.length === 0;
-        folder.classList.toggle('hidden', !visible);
-        content.classList.toggle('hidden', !visible);
-
-        // 展開/收合：必須用 inline style —— otherWindowRenderer 以
-        // style.display 控制這個節點(初始 'none'、點擊 toggle),class 機制
-        // 蓋不過 inline style:搜尋命中時 chevron/aria 顯示展開、內容卻仍
-        // 隱藏;清除搜尋時又反過來(ISSUE-162 C3,同 group 分支的既有做法)。
-        const icon = folder.querySelector('.window-icon');
-        if (windowCount > 0 && keywords.length > 0) {
-            // 有搜尋結果時：展開並顯示
-            content.style.display = 'block';
-            if (icon) icon.classList.remove('is-collapsed');
-            folder.setAttribute('aria-expanded', 'true');
-        } else if (keywords.length === 0) {
-            // 清除搜尋時：收合
-            content.style.display = 'none';
-            if (icon) icon.classList.add('is-collapsed');
-            folder.setAttribute('aria-expanded', 'false');
-        }
-    }
-
-    return totalVisibleTabs;
-}
-
-/**
- * 過濾閱讀清單項目，回傳可見項目數量
- * @param {string[]} keywords - 搜尋關鍵字
- * @param {RegExp[]} regexes - 預編譯的正則表達式（用於高亮）
- * @returns {number} 可見閱讀清單項目數量
- */
-function filterReadingList(keywords, regexes = []) {
-    const container = document.getElementById('reading-list');
-    if (!container) return 0;
-
-    const items = container.querySelectorAll('.reading-list-item');
-    if (items.length === 0) return 0;
-
-    let visibleCount = 0;
-
-    items.forEach(item => {
-        const title = item.dataset.title || '';
-        const url = item.dataset.url || '';
-        const domain = extractDomain(url);
-
-        const titleMatches = matchesAnyKeyword(title, keywords);
-        const urlMatches = matchesAnyKeyword(domain, keywords);
-        const matches = keywords.length === 0 || titleMatches || urlMatches;
-
-        item.classList.toggle('hidden', !matches);
-
-        if (matches && keywords.length > 0) {
-            visibleCount++;
-
-            // 高亮標題
-            const titleEl = item.querySelector('.reading-list-title');
-            if (titleEl && regexes.length > 0) {
-                const originalTitle = titleEl.dataset.originalText || titleEl.textContent;
-                const highlightedTitle = highlightText(originalTitle, regexes, 'title');
-                if (highlightedTitle !== originalTitle) {
-                    titleEl.innerHTML = highlightedTitle;
-                    if (!titleEl.dataset.originalText) {
-                        titleEl.dataset.originalText = originalTitle;
-                    }
-                }
-            }
-
-            // 如果是 URL 匹配（非標題匹配），顯示高亮的 domain
-            if (urlMatches && !titleMatches && domain) {
-                // 先移除舊的 domain 顯示（如果有）
-                const existingDomain = item.querySelector('.matched-domain');
-                if (existingDomain) {
-                    existingDomain.remove();
-                }
-
-                // 建立 domain 顯示元素
-                const domainElement = document.createElement('div');
-                domainElement.className = 'matched-domain';
-                const highlightedDomain = highlightText(domain, regexes, 'url');
-                domainElement.innerHTML = highlightedDomain + '...';
-
-                // 附加到 content wrapper
-                const contentWrapper = item.querySelector('.reading-list-content');
-                if (contentWrapper) {
-                    contentWrapper.appendChild(domainElement);
-                }
-            } else {
-                // 標題匹配時，移除可能存在的 domain 顯示
-                const existingDomain = item.querySelector('.matched-domain');
-                if (existingDomain) {
-                    existingDomain.remove();
-                }
-            }
-        } else if (keywords.length === 0) {
-            // 清除高亮（無搜尋時）
-            const titleEl = item.querySelector('.reading-list-title');
-            if (titleEl && titleEl.dataset.originalText) {
-                titleEl.textContent = titleEl.dataset.originalText;
-                delete titleEl.dataset.originalText;
-            }
-
-            // 移除 domain 顯示
-            const existingDomain = item.querySelector('.matched-domain');
-            if (existingDomain) {
-                existingDomain.remove();
-            }
-        }
-    });
-
-    // 處理閱讀清單區塊的展開/收合
-    const section = document.getElementById('reading-list-section');
-    const toggleBtn = document.getElementById('reading-list-toggle');
-
-    if (section) {
-        if (keywords.length > 0 && visibleCount > 0) {
-            // 有搜尋結果時展開
-            container.classList.remove('collapsed');
-            if (toggleBtn) toggleBtn.setAttribute('aria-expanded', 'true');
-        } else if (keywords.length === 0) {
-            // 清除搜尋時，恢復使用者偏好的收合狀態
-            // 不做任何事，讓使用者的原有設定維持
-        }
-    }
-
-    return visibleCount;
-}
-
-/**
- * 過濾快訊項目(BASE-017;BASE-025 升級)。比對標題、來源標籤與網域;
- * 反白標題——BASE-017 原基於安全紀律不做 innerHTML 反白,BASE-025 查證
- * highlightText 對「每一段」(匹配與非匹配)皆先 escapeHtml 才組 <mark>,
- * 不可信內容走此路徑安全(閱讀清單標題同屬外部內容、行之有年),故解除。
- * @param {string[]} keywords
- * @param {RegExp[]} regexes
- * @returns {number} 有搜尋時的可見項目數
- */
-function filterNewswire(keywords, regexes = []) {
-    const container = document.getElementById('newswire-list');
-    if (!container) return 0;
-
-    const items = container.querySelectorAll('.newswire-item');
-    if (items.length === 0) return 0;
-
-    let visibleCount = 0;
-    items.forEach(item => {
-        const title = item.dataset.title || '';
-        const source = item.dataset.source || '';
-        const domain = extractDomain(item.dataset.url || '');
-        const titleMatches = matchesAnyKeyword(title, keywords);
-        const matches = keywords.length === 0
-            || titleMatches
-            || matchesAnyKeyword(source, keywords)
-            || matchesAnyKeyword(domain, keywords);
-        item.classList.toggle('hidden', !matches);
-
-        const titleEl = item.querySelector('.newswire-item__title');
-        if (matches && keywords.length > 0) {
-            visibleCount++;
-            highlightTitleEl(titleEl, regexes);
-        } else if (keywords.length === 0) {
-            clearTitleEl(titleEl);
-        }
-    });
-
-    container.classList.toggle('search-reveal', keywords.length > 0 && visibleCount > 0);
-    return visibleCount;
-}
-
-/**
- * tag: 查詢時呼叫:把分頁/群組/其他視窗/閱讀清單整批隱藏,只留書籤過濾。
- * 不需自行還原——切回關鍵字/空白查詢時,filterTabsAndGroups / filterOtherWindowsTabs /
- * filterReadingList 會以 toggle 重新評估可見性(空 keyword=全顯示)。
- */
-function hideNonBookmarkSections() {
-    // 目前視窗:分頁 + 群組 header
-    for (const item of getTabElementsCache().values()) {
-        item.classList.add('hidden');
-    }
-    for (const [, header] of getGroupHeaderElementsCache()) {
-        header.classList.add('hidden');
-    }
-    // 其他視窗:分頁 + 群組 header + 視窗資料夾
-    for (const item of getOtherTabElementsCache().values()) {
-        item.classList.add('hidden');
-    }
-    for (const [, header] of getOtherGroupHeaderElementsCache()) {
-        header.classList.add('hidden');
-    }
-    for (const [, folder] of getOtherWindowFolderElementsCache()) {
-        folder.classList.add('hidden');
-        const content = folder.nextElementSibling;
-        if (content && content.classList.contains('folder-content')) {
-            content.classList.add('hidden');
-        }
-    }
-    // 閱讀清單項目
-    const rl = document.getElementById('reading-list');
-    if (rl) {
-        rl.querySelectorAll('.reading-list-item').forEach(i => i.classList.add('hidden'));
-    }
-    // 快訊+封存(BASE-025;BASE-024 上線時封存漏接):整批隱藏並清 search-reveal
-    hideDynamicSections();
-}
-
-// Search state to track if we are currently showing filtered results
-let isFiltering = false;
-
-// Search generation counter to prevent stale async results from overwriting newer ones.
-// Race condition: filterBookmarks(["test"]) awaits getBookmarkTree(), during which the user
-// clears search → filterBookmarks([]) fires refreshBookmarksRequired → full tree re-renders.
-// Without this guard, the stale filterBookmarks(["test"]) resolves and overwrites the full tree.
-let bookmarkSearchGeneration = 0;
-
-// 過濾書籤，回傳可見書籤數量 (使用 Cache 進行搜尋)
-async function filterBookmarks(keywords, regexes = [], tags = []) {
-    // Increment generation for every call; capture it to detect staleness after await
-    const thisGeneration = ++bookmarkSearchGeneration;
-
-    // 如果沒有關鍵字也沒有 tag，直接返回（不重新渲染）
-    // 書籤已經在 refreshBookmarks 中渲染好了
-    // 只有在 keywords 與 tags 都為空時才重置視圖；
-    // 純 tag: 查詢（keywords 為空、tags 非空）需繼續往下走 tag 過濾。
-    if (keywords.length === 0 && tags.length === 0) {
-        if (isFiltering) {
-            // 從過濾狀態變為無過濾狀態（使用者清除了搜尋）
-            isFiltering = false;
-            // 請求完整重新渲染以恢復書籤樹的原始狀態
-            document.dispatchEvent(new CustomEvent('refreshBookmarksRequired'));
-        }
-        // 無論是否剛剛重置，如果是空字串，我們都不進行過濾渲染，直接回傳 0
-        // (如果是剛重置，refreshBookmarks 會處理重新渲染)
-        // (如果是初始化，預設就是完整視圖)
-        return 0;
-    }
-
-    // 標記目前正在進行過濾
-    isFiltering = true;
-
-    // 從 cache 中搜尋匹配的書籤
-    const cache = state.getBookmarkCache();
-    if (!cache || cache.length === 0) {
-        return 0;
-    }
-
-    // 找出所有匹配的書籤項目（只搜尋書籤，不搜尋資料夾名稱）
-    const matchingItems = cache.filter(item => {
-        if (item.type !== 'bookmark') return false;
-        const titleMatches = matchesAnyKeyword(item.title, keywords);
-        const urlMatches = matchesAnyKeyword(extractDomain(item.url), keywords);
-        // 記錄匹配類型
-        item._titleMatches = titleMatches;
-        item._urlMatches = urlMatches;
-        // 關鍵字與 tag 採 AND 邏輯：
-        // - 無 keywords 時 kwOk 對所有書籤為 true（純 tag: 查詢列出全部該標籤書籤）
-        // - 無 tags 時 tagOk 對所有書籤為 true（一般關鍵字查詢不受 tag 影響）
-        const kwOk = keywords.length === 0 ? true : (titleMatches || urlMatches);
-        const tagOk = tags.length === 0 ? true : bookmarkMatchesTags(
-            tagManager.getTagsForBookmark(item.id).map(t => t.name), tags
-        );
-        return kwOk && tagOk;
-    });
-
-    if (matchingItems.length === 0) {
-        // 清空書籤列表，顯示無結果
-        if (thisGeneration === bookmarkSearchGeneration) {
-            ui.bookmarkListContainer.innerHTML = '';
-        }
-        return 0;
-    }
-
-    // 收集所有需要顯示的節點 ID（匹配項目 + 所有祖先資料夾）
-    const visibleIds = new Set();
-    const cacheMap = new Map(cache.map(item => [item.id, item]));
-
-    for (const item of matchingItems) {
-        visibleIds.add(item.id);
-        // 遞迴向上收集所有祖先
-        let parentId = item.parentId;
-        while (parentId && cacheMap.has(parentId)) {
-            visibleIds.add(parentId);
-            const parent = cacheMap.get(parentId);
-            parentId = parent.parentId;
-        }
-    }
-
-    // 從快取或 Chrome API 取得完整書籤樹，然後過濾
-    let tree = state.getBookmarkTreeFromCache();
-    if (!tree) {
-        tree = await api.getBookmarkTree();
-    }
-
-    // After await: check if a newer search has been initiated. If so, discard this stale result.
-    if (thisGeneration !== bookmarkSearchGeneration) {
-        return 0;
-    }
-
-    if (!tree[0] || !tree[0].children) return 0;
-
-    // 過濾樹：只保留 visibleIds 中的節點
-    const filteredTree = filterTreeByIds(tree[0].children, visibleIds);
-
-    // 重新渲染過濾後的書籤樹（強制展開所有資料夾），並傳入 regexes 用於高亮
-    ui.bookmarkListContainer.innerHTML = '';
-    ui.renderBookmarks(filteredTree, ui.bookmarkListContainer, '1', () => {
-        document.dispatchEvent(new CustomEvent('refreshBookmarksRequired'));
-    }, { forceExpandAll: true, highlightRegexes: regexes });
-
-    return matchingItems.length;
-}
-
-// 根據 ID 集合過濾樹狀結構
-function filterTreeByIds(nodes, visibleIds) {
-    const result = [];
-    for (const node of nodes) {
-        if (!visibleIds.has(node.id)) continue;
-
-        if (node.children) {
-            // 資料夾：遞迴過濾子節點
-            const filteredChildren = filterTreeByIds(node.children, visibleIds);
-            result.push({
-                ...node,
-                children: filteredChildren
+function scheduleInputSearch(isCleared) {
+    cancelScheduledInputSearch();
+    if (isCleared) {
+        if (typeof requestAnimationFrame === 'function') {
+            pendingInputRaf = requestAnimationFrame(() => {
+                pendingInputRaf = null;
+                handleSearch();
             });
         } else {
-            // 書籤項目
-            result.push({ ...node });
+            pendingInputTimer = setTimeout(() => {
+                pendingInputTimer = null;
+                handleSearch();
+            }, 0);
         }
+        return;
     }
-    return result;
+
+    pendingInputTimer = setTimeout(() => {
+        pendingInputTimer = null;
+        handleSearch();
+    }, SEARCH_INPUT_DEBOUNCE_MS);
 }
-
-
-
-// 高亮匹配的文字
-function highlightMatches(regexes) {
-
-    // 高亮分頁標題（包含其他視窗）
-    // Optimization: Iterate over cached elements instead of querySelectorAll
-    const tabElements = getTabElementsCache();
-    const otherTabElements = getOtherTabElementsCache();
-
-    const highlightTabItem = (item) => {
-        // Skip hidden items
-        if (item.classList.contains('hidden')) return;
-
-        const titleElement = item._refs ? item._refs.title : item.querySelector('.tab-title');
-        const isUrlMatch = item.dataset.urlMatch === 'true';
-        const matchedDomain = item.dataset.matchedDomain;
-
-        if (titleElement) {
-            // Check if we already have original text stored (to avoid double escaping or loss of original)
-            // If it's already highlighted, we should start from original text
-            const originalTitle = titleElement.dataset.originalText || titleElement.textContent;
-
-            const highlightedTitle = highlightText(originalTitle, regexes, 'title');
-
-            // 只在有高亮時才更新 DOM
-            if (highlightedTitle !== originalTitle) {
-                titleElement.innerHTML = highlightedTitle;
-                if (!titleElement.dataset.originalText) {
-                    titleElement.dataset.originalText = originalTitle;
-                }
-            }
-
-            // 如果是 URL 匹配，顯示 domain
-            if (isUrlMatch && matchedDomain) {
-                // 移除舊的 domain 顯示（如果有）
-                const existingDomain = item.querySelector('.matched-domain');
-                if (existingDomain) {
-                    existingDomain.remove();
-                }
-
-                // 建立 domain 顯示元素
-                const domainElement = document.createElement('div');
-                domainElement.className = 'matched-domain';
-                const highlightedDomain = highlightText(matchedDomain, regexes, 'url');
-                domainElement.innerHTML = highlightedDomain + '...';
-
-                // 附加到 titleWrapper
-                const titleWrapper = item._refs ? item._refs.titleWrapper : item.querySelector('.tab-content-wrapper');
-                if (titleWrapper) {
-                    titleWrapper.appendChild(domainElement);
-                }
-            }
-        }
-    };
-
-    for (const item of tabElements.values()) {
-        highlightTabItem(item);
-    }
-
-    for (const item of otherTabElements.values()) {
-        highlightTabItem(item);
-    }
-
-    // 書籤高亮部分已移除，改為在 renderBookmarks 中處理
-}
-
-// 清除所有高亮
-function clearHighlights() {
-    // 清除分頁高亮（包含其他視窗）
-    // Optimization: Use caches to clear highlights
-    const tabElements = getTabElementsCache();
-    const otherTabElements = getOtherTabElementsCache();
-
-    const clearTabItem = (item) => {
-        const titleElement = item._refs ? item._refs.title : item.querySelector('.tab-title');
-        if (titleElement && titleElement.dataset.originalText) {
-            titleElement.textContent = titleElement.dataset.originalText;
-            delete titleElement.dataset.originalText;
-        }
-
-        const domainElement = item.querySelector('.matched-domain');
-        if (domainElement) {
-            domainElement.remove();
-        }
-    };
-
-    for (const item of tabElements.values()) {
-        clearTabItem(item);
-    }
-
-    for (const item of otherTabElements.values()) {
-        clearTabItem(item);
-    }
-
-    // 書籤高亮清除部分已移除，因為搜尋結束後會重新渲染書籤列表
-}
-
-
-// 使用 debounce 包裝的搜尋函式
-const debouncedSearch = debounce(() => {
-    handleSearch();
-}, 300);
 
 function initialize() {
-    ui.searchBox.addEventListener('input', () => {
-        exemptionTracker.syncQuery(ui.searchBox.value);
-        if (ui.searchBox.value.trim().length > 0) {
-            ui.setSearchLoading(true);
-        }
-        debouncedSearch();
-    });
+    const searchBox = getSearchBox();
+    if (searchBox) {
+        searchBox.addEventListener('input', () => {
+            const val = searchBox.value;
+            exemptionTracker.syncQuery(val);
+            scheduleInputSearch(val.trim().length === 0);
+        });
+    }
 
     // Re-run an active search after a warm-start cache rebuild produces fresh data.
     document.addEventListener('bookmarkCacheReady', () => {
-        if (ui.searchBox.value.trim().length > 0) {
+        fallbackBookmarkTreeCache = null;
+        const box = getSearchBox();
+        if (box && box.value.trim().length > 0) {
             handleSearch();
         }
     });
 
-    // BASE-025: archive/newswire re-render DURING an active search (live
-    // newswire events prepend unfiltered rows; archive refreshes on storage
-    // change) — re-apply the filter so fresh rows respect the query.
-    // Scoped to the two dynamic sections (review PR #223): a full
-    // handleSearch would also tear down and re-render the bookmark tree,
-    // which has nothing to do with these re-renders. Debounce collapses
-    // newswire bursts.
+    // BASE-025: archive/newswire re-render DURING an active search — re-apply filter
+    // only to the two dynamic sections.
     const debouncedRefilter = debounce(() => {
-        if (ui.searchBox.value.trim().length > 0) {
+        const box = getSearchBox();
+        if (box && box.value.trim().length > 0) {
             refilterDynamicSections();
         }
-    }, 250);
+    }, 120);
     document.addEventListener('sectionContentRerendered', debouncedRefilter);
 }
 
