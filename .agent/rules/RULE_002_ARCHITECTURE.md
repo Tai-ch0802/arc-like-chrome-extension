@@ -43,4 +43,4 @@ description: 專案架構不變式與模組地圖
 | `modules/readingList/` | 閱讀清單摘要 summaryStore / summaryRecorder |
 | `modules/sync/` | Google Drive 同步：syncProvider 介面 / driveAuth / googleDriveProvider / syncLogic（純函式）/ syncEngine（DI 編排） |
 | `modules/utils/` | 純函式工具：colorUtils / imageUtils / textUtils / searchUtils / domUtils / functionUtils / iconUtils / pageContentExtractor |
-| `usecase_tests/` | `unit_tests/`（.mjs, jsdom）與 `puppeteer_tests/`（E2E, `happy_path_*` 前綴 = CI 必跑） |
+| `usecase_tests/` | `unit_tests/`（.mjs, jsdom）與 `puppeteer_tests/`（E2E, `happy_path_*` 前綴 = 核心動線） |

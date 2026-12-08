@@ -43,6 +43,12 @@ jobs:
     - name: Install dependencies
       run: npm ci
 
+    - name: Run unit tests
+      timeout-minutes: 5
+      env:
+        CI: true
+      run: npm run test:unit
+
     - name: Run tests
       timeout-minutes: 15
       env:
