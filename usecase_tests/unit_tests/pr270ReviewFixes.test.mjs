@@ -1,13 +1,20 @@
 /**
  * @jest-environment jsdom
  *
- * Dedicated regression tests for PR #270 review findings (#5, #6, #7, #8):
- * - #5: Spotlight pooled row re-attaches detached `.cmd-palette-subtitle` when reused with a non-empty subtitle
- * - #6: Spotlight `Ctrl+N` / `Ctrl+P` navigation is strictly gated to macOS (not claimed on Windows/Linux)
- * - #7: `tabRenderer` & `otherWindowRenderer` retry transient mid-load (`status: 'loading'`) favicon failures
- *       once when `status: 'complete'` arrives (clearing `src` attribute first), without infinite retry loops
+ * Dedicated regression tests for PR #270 Round-1 & Round-2 review findings:
+ * - #5 & #4835079030: Spotlight pooled row re-attaches detached `.cmd-palette-subtitle` when reused,
+ *   and rows without subtitles (e.g. action rows) have `row.querySelector('.cmd-palette-subtitle') === null`
+ *   with zero unrequested shortcut badge DOM pollution.
+ * - #6 / #4835078993 & #4835079027: Spotlight `Ctrl+N` / `Ctrl+P` navigation works uniformly across
+ *   macOS, Windows, and Linux (`TYPE_APP_POPUP` reserves no browser keys), and `Alt/Cmd+1..9` is not claimed.
+ * - 🟡 E / #4835078972: `tabRenderer` & `otherWindowRenderer` retry failed favicons:
+ *     (a) `loading` failure -> immediate retry on `complete`,
+ *     (b) failure while already `complete` -> no retry at +1s, retries at +30s backoff,
+ *     (c) `unloaded` tab failure (or late timeout) -> retries at +30s backoff or on `complete`,
+ *     (d) `window` `'online'` event immediately retries failed favicons across live cached rows,
+ *     (e) stops retrying after `FAVICON_MAX_RETRIES` (3) permanent 404 retry failures.
  * - #8: `otherWindowRenderer` & `tabRenderer` stamp `dataset.hasPlaying` and unconditionally reconcile
- *       collapsed `.group-audio-indicator` visibility after expand -> search -> collapse cycles
+ *   collapsed `.group-audio-indicator` visibility after expand -> search -> collapse cycles.
  */
 import { jest } from '@jest/globals';
 
@@ -47,6 +54,8 @@ function installMockDomAndChrome() {
         i18n: {
             getMessage: (key) => {
                 const dict = {
+                    cmdPaletteActionSettings: 'Open Settings',
+                    cmdPaletteActionBookmarkTools: 'Bookmark Tools',
                     cmdPaletteGroupActions: 'Actions',
                     cmdPaletteGroupTabs: 'Tabs',
                     cmdPaletteGroupBookmarks: 'Bookmarks',
@@ -108,6 +117,7 @@ function installMockDomAndChrome() {
             onAttached: createChromeEvent(),
             onDetached: createChromeEvent(),
             onMoved: createChromeEvent(),
+            onReplaced: createChromeEvent(),
             query: jest.fn(async () => []),
             update: jest.fn(async (id, opts) => ({ id, ...opts })),
             create: jest.fn(async (opts) => ({ id: 999, ...opts })),
@@ -160,12 +170,12 @@ const dataProvider = require('../../modules/commandPalette/dataProvider.js');
 const tabRenderer = require('../../modules/ui/tabRenderer.js');
 const otherWindowRenderer = require('../../modules/ui/otherWindowRenderer.js');
 
-describe('PR #270 Review #5 — Spotlight pooled row subtitle remounting', () => {
+describe('PR #270 Review #5 & #4835079030 — Spotlight pooled row subtitle remounting & clean DOM contract', () => {
     beforeEach(() => {
         installMockDomAndChrome();
     });
 
-    it('re-attaches .cmd-palette-subtitle inside .cmd-palette-meta in correct child order after subtitle transitions non-empty -> empty -> non-empty', async () => {
+    it('keeps action rows without subtitle completely free of .cmd-palette-subtitle and re-attaches subtitle on pooled rows', async () => {
         let currentTabUrl = 'https://a.com';
         chrome.tabs.query = jest.fn(async () => [
             {
@@ -181,6 +191,17 @@ describe('PR #270 Review #5 — Spotlight pooled row subtitle remounting', () =>
         await spotlightController.initSpotlight();
         const inputEl = document.getElementById('spotlight-input');
         const resultsEl = document.getElementById('spotlight-results');
+
+        // Empty query renders visible action rows first; action rows have no subtitle and must NOT carry any shortcut badge!
+        const firstActionRow = resultsEl.querySelector('.cmd-palette-row');
+        expect(firstActionRow).not.toBeNull();
+        expect(firstActionRow.querySelector('.cmd-palette-subtitle')).toBeNull();
+        expect(firstActionRow.querySelector('.cmd-palette-shortcut')).toBeNull();
+        expect(Array.from(firstActionRow.children).map((el) => el.className)).toEqual([
+            'cmd-palette-icon',
+            'cmd-palette-meta',
+        ]);
+
         inputEl.value = 'Target Pooled Tab';
         await spotlightController.refresh();
 
@@ -188,9 +209,10 @@ describe('PR #270 Review #5 — Spotlight pooled row subtitle remounting', () =>
         const rowStep1 = resultsEl.querySelector('.cmd-palette-row');
         expect(rowStep1).not.toBeNull();
         const metaStep1 = rowStep1.querySelector('.cmd-palette-meta');
-        const subtitleStep1 = metaStep1.querySelector('.cmd-palette-subtitle');
+        const subtitleStep1 = rowStep1.querySelector('.cmd-palette-subtitle');
         expect(subtitleStep1).not.toBeNull();
         expect(subtitleStep1.isConnected).toBe(true);
+        expect(subtitleStep1.parentNode).toBe(metaStep1);
         expect(subtitleStep1.textContent).toBe('https://a.com');
         expect(Array.from(metaStep1.children).map((el) => el.className)).toEqual([
             'cmd-palette-title',
@@ -204,7 +226,7 @@ describe('PR #270 Review #5 — Spotlight pooled row subtitle remounting', () =>
 
         const rowStep2 = resultsEl.querySelector('.cmd-palette-row');
         expect(rowStep2).toBe(rowStep1); // Exact pooled row reused
-        expect(rowStep2.querySelector('.cmd-palette-meta .cmd-palette-subtitle')).toBeNull();
+        expect(rowStep2.querySelector('.cmd-palette-subtitle')).toBeNull();
         expect(Array.from(metaStep1.children).map((el) => el.className)).toEqual([
             'cmd-palette-title',
         ]);
@@ -216,7 +238,7 @@ describe('PR #270 Review #5 — Spotlight pooled row subtitle remounting', () =>
 
         const rowStep3 = resultsEl.querySelector('.cmd-palette-row');
         expect(rowStep3).toBe(rowStep1); // Exact pooled row reused
-        const subtitleStep3 = rowStep3.querySelector('.cmd-palette-meta .cmd-palette-subtitle');
+        const subtitleStep3 = rowStep3.querySelector('.cmd-palette-subtitle');
         expect(subtitleStep3).not.toBeNull();
         expect(subtitleStep3.isConnected).toBe(true);
         expect(subtitleStep3.parentNode).toBe(metaStep1);
@@ -228,7 +250,7 @@ describe('PR #270 Review #5 — Spotlight pooled row subtitle remounting', () =>
     });
 });
 
-describe('PR #270 Review #6 — Spotlight Ctrl+N / Ctrl+P gated strictly to macOS', () => {
+describe('PR #270 Review #4835078993 & #4835079027 — Cross-platform Ctrl+N / Ctrl+P in Spotlight popup', () => {
     const origPlatformDesc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(navigator), 'platform')
         || Object.getOwnPropertyDescriptor(navigator, 'platform');
     const origUADataDesc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(navigator), 'userAgentData')
@@ -260,6 +282,7 @@ describe('PR #270 Review #6 — Spotlight Ctrl+N / Ctrl+P gated strictly to macO
 
     beforeEach(async () => {
         installMockDomAndChrome();
+        window.close = jest.fn();
         chrome.tabs.query = jest.fn(async () => [
             { id: 1, windowId: 1, title: 'Tab Alpha', url: 'https://alpha.test', active: true },
             { id: 2, windowId: 1, title: 'Tab Beta', url: 'https://beta.test', active: false },
@@ -272,177 +295,223 @@ describe('PR #270 Review #6 — Spotlight Ctrl+N / Ctrl+P gated strictly to macO
         restoreNavigatorPlatform();
     });
 
-    it('isMacPlatform accurately distinguishes macOS/iOS from Windows and Linux', () => {
-        expect(spotlightController.isMacPlatform({ userAgentData: { platform: 'macOS' }, platform: 'MacIntel' })).toBe(true);
-        expect(spotlightController.isMacPlatform({ platform: 'MacIntel' })).toBe(true);
-        expect(spotlightController.isMacPlatform({ platform: 'iPad' })).toBe(true);
-        expect(spotlightController.isMacPlatform({ userAgentData: { platform: 'Windows' }, platform: 'Win32' })).toBe(false);
-        expect(spotlightController.isMacPlatform({ platform: 'Win32' })).toBe(false);
-        expect(spotlightController.isMacPlatform({ userAgentData: { platform: 'Linux' }, platform: 'Linux x86_64' })).toBe(false);
-        expect(spotlightController.isMacPlatform({ platform: 'Linux x86_64' })).toBe(false);
-        expect(spotlightController.isMacPlatform(null)).toBe(false);
-    });
-
-    it('moves selection and prevents default on Ctrl+N / Ctrl+P on macOS (without Shift/Meta/Alt)', () => {
-        mockNavigatorPlatform('MacIntel', 'macOS');
-        const inputEl = document.getElementById('spotlight-input');
-        const rows = Array.from(document.querySelectorAll('#spotlight-results .cmd-palette-row'));
-        expect(rows[0].classList.contains('active')).toBe(true);
-
-        const ctrlN = new KeyboardEvent('keydown', { key: 'n', ctrlKey: true, bubbles: true, cancelable: true });
-        inputEl.dispatchEvent(ctrlN);
-        expect(ctrlN.defaultPrevented).toBe(true);
-        expect(rows[1].classList.contains('active')).toBe(true);
-
-        const ctrlP = new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, bubbles: true, cancelable: true });
-        inputEl.dispatchEvent(ctrlP);
-        expect(ctrlP.defaultPrevented).toBe(true);
-        expect(rows[0].classList.contains('active')).toBe(true);
-
-        // Ctrl+Shift+N must NOT be claimed even on macOS
-        const ctrlShiftN = new KeyboardEvent('keydown', {
-            key: 'n',
-            ctrlKey: true,
-            shiftKey: true,
-            bubbles: true,
-            cancelable: true,
-        });
-        inputEl.dispatchEvent(ctrlShiftN);
-        expect(ctrlShiftN.defaultPrevented).toBe(false);
-        expect(rows[0].classList.contains('active')).toBe(true);
-    });
-
-    it('ignores Ctrl+N and Ctrl+P on Windows and Linux while keeping ArrowDown/ArrowUp working', () => {
+    it('moves selection and prevents default on Ctrl+N / Ctrl+P uniformly across macOS, Windows, and Linux', () => {
         const inputEl = document.getElementById('spotlight-input');
         const rows = Array.from(document.querySelectorAll('#spotlight-results .cmd-palette-row'));
 
-        for (const [platform, uaPlatform] of [['Win32', 'Windows'], ['Linux x86_64', 'Linux']]) {
+        for (const [platform, uaPlatform] of [
+            ['MacIntel', 'macOS'],
+            ['Win32', 'Windows'],
+            ['Linux x86_64', 'Linux'],
+        ]) {
             mockNavigatorPlatform(platform, uaPlatform);
             spotlightController.setActive(0);
             expect(rows[0].classList.contains('active')).toBe(true);
 
-            // Ctrl+N on Windows/Linux: NOT preventDefaulted, selection does NOT move
             const ctrlN = new KeyboardEvent('keydown', { key: 'n', ctrlKey: true, bubbles: true, cancelable: true });
             inputEl.dispatchEvent(ctrlN);
-            expect(ctrlN.defaultPrevented).toBe(false);
-            expect(rows[0].classList.contains('active')).toBe(true);
-
-            // ArrowDown still navigates normally
-            const arrowDown = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true });
-            inputEl.dispatchEvent(arrowDown);
-            expect(arrowDown.defaultPrevented).toBe(true);
+            expect(ctrlN.defaultPrevented).toBe(true);
             expect(rows[1].classList.contains('active')).toBe(true);
 
-            // Ctrl+P on Windows/Linux: NOT preventDefaulted, selection stays on row 1
             const ctrlP = new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, bubbles: true, cancelable: true });
             inputEl.dispatchEvent(ctrlP);
-            expect(ctrlP.defaultPrevented).toBe(false);
-            expect(rows[1].classList.contains('active')).toBe(true);
+            expect(ctrlP.defaultPrevented).toBe(true);
+            expect(rows[0].classList.contains('active')).toBe(true);
+
+            // Modified combos (Ctrl+Shift+N, Cmd+N, Alt+Numpad2) must NOT be claimed
+            const ctrlShiftN = new KeyboardEvent('keydown', {
+                key: 'n',
+                ctrlKey: true,
+                shiftKey: true,
+                bubbles: true,
+                cancelable: true,
+            });
+            inputEl.dispatchEvent(ctrlShiftN);
+            expect(ctrlShiftN.defaultPrevented).toBe(false);
+            expect(rows[0].classList.contains('active')).toBe(true);
+
+            const altNumpad2 = new KeyboardEvent('keydown', {
+                key: '2',
+                code: 'Numpad2',
+                altKey: true,
+                bubbles: true,
+                cancelable: true,
+            });
+            inputEl.dispatchEvent(altNumpad2);
+            expect(altNumpad2.defaultPrevented).toBe(false);
+            expect(window.close).not.toHaveBeenCalled();
         }
     });
 });
 
-describe('PR #270 Review #7 — Bounded favicon retry on loading -> complete transition', () => {
+describe('PR #270 Review 🟡 E (#4835078972) — Favicon 30s backoff, unloaded/complete recovery, online event, & 3-retry cap', () => {
+    let now = 5_000_000;
+    let nowSpy;
+
     beforeEach(() => {
+        now = 5_000_000;
+        nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
         installMockDomAndChrome();
         tabRenderer.resetTabListeners();
         otherWindowRenderer.resetOtherWindowCaches();
     });
 
-    it('tabRenderer retries a mid-load failed favicon once at status: complete and stops on permanent 404', () => {
-        const iconUrl = 'https://example.com/icon.png';
-
-        // 1. Render loading tab -> favicon starts with iconUrl
-        tabRenderer.renderTabsAndGroups([
-            { id: 10, windowId: 1, groupId: -1, status: 'loading', title: 'Example', url: 'https://example.com', favIconUrl: iconUrl, active: true },
-        ], [], {});
-
-        const tabEl = tabRenderer.getTabElementsCache().get(10);
-        const img = tabEl.querySelector('.tab-favicon');
-        expect(img.getAttribute('src')).toBe(iconUrl);
-
-        // 2. Transient error mid-load -> fallback favicon appears
-        img.dispatchEvent(new Event('error'));
-        expect(img.getAttribute('src')).toBe('icons/fallback-favicon.svg');
-
-        // Still loading tick -> does not spam retries before load completes
-        tabRenderer.renderTabsAndGroups([
-            { id: 10, windowId: 1, groupId: -1, status: 'loading', title: 'Example...', url: 'https://example.com', favIconUrl: iconUrl, active: true },
-        ], [], {});
-        expect(img.getAttribute('src')).toBe('icons/fallback-favicon.svg');
-
-        // 3. Re-render with status: 'complete' and SAME favIconUrl -> clears src and retries!
-        const removeAttrSpy = jest.spyOn(img, 'removeAttribute');
-        tabRenderer.renderTabsAndGroups([
-            { id: 10, windowId: 1, groupId: -1, status: 'complete', title: 'Example', url: 'https://example.com', favIconUrl: iconUrl, active: true },
-        ], [], {});
-
-        expect(removeAttrSpy).toHaveBeenCalledWith('src');
-        expect(img.getAttribute('src')).toBe(iconUrl);
-        expect(img.classList.contains('hidden')).toBe(false);
-
-        // 4. Error fires a SECOND time at status: 'complete' (permanent 404) -> fallback icon, zero further retries
-        img.dispatchEvent(new Event('error'));
-        expect(img.getAttribute('src')).toBe('icons/fallback-favicon.svg');
-        removeAttrSpy.mockClear();
-
-        for (let tick = 0; tick < 5; tick++) {
-            tabRenderer.renderTabsAndGroups([
-                { id: 10, windowId: 1, groupId: -1, status: 'complete', title: `Example (${tick})`, url: 'https://example.com', favIconUrl: iconUrl, active: true },
-            ], [], {});
-        }
-        expect(removeAttrSpy).not.toHaveBeenCalled();
-        expect(img.getAttribute('src')).toBe('icons/fallback-favicon.svg');
-
-        // 5. Changing favIconUrl to a new URL resets failure state and loads the new favicon
-        const newIconUrl = 'https://example.com/new-icon.png';
-        tabRenderer.renderTabsAndGroups([
-            { id: 10, windowId: 1, groupId: -1, status: 'complete', title: 'Example v2', url: 'https://example.com', favIconUrl: newIconUrl, active: true },
-        ], [], {});
-        expect(img.getAttribute('src')).toBe(newIconUrl);
-        removeAttrSpy.mockRestore();
+    afterEach(() => {
+        nowSpy.mockRestore();
     });
 
-    it('otherWindowRenderer retries a mid-load failed favicon once at status: complete and stops on permanent 404', () => {
-        const iconUrl = 'https://example.com/other-icon.png';
-        const makeWindows = (status, title = 'Remote Tab', favIconUrl = iconUrl) => ([
+    it('tabRenderer handles (a) loading -> complete, (b) complete +30s backoff, (c) unloaded failure, (d) online event, and (e) 3-retry cap', () => {
+        const iconA = 'https://example.com/a.png';
+        const iconB = 'https://example.com/b.png';
+        const iconC = 'https://example.com/c.png';
+
+        const renderThreeTabs = (statusA, statusB, statusC, tick = 0, urlA = iconA) => {
+            tabRenderer.renderTabsAndGroups([
+                { id: 10, windowId: 1, groupId: -1, status: statusA, title: `Tab A ${tick}`, url: 'https://example.com/a', favIconUrl: urlA, active: true },
+                { id: 11, windowId: 1, groupId: -1, status: statusB, title: `Tab B ${tick}`, url: 'https://example.com/b', favIconUrl: iconB, active: false },
+                { id: 12, windowId: 1, groupId: -1, status: statusC, title: `Tab C ${tick}`, url: 'https://example.com/c', favIconUrl: iconC, active: false },
+            ], [], {});
+        };
+
+        // Initial render: Tab A loading, Tab B already complete, Tab C unloaded (discarded/restored)
+        renderThreeTabs('loading', 'complete', 'unloaded', 0);
+        const imgA = tabRenderer.getTabElementsCache().get(10).querySelector('.tab-favicon');
+        const imgB = tabRenderer.getTabElementsCache().get(11).querySelector('.tab-favicon');
+        const imgC = tabRenderer.getTabElementsCache().get(12).querySelector('.tab-favicon');
+
+        // All three fail (e.g. Wi-Fi offline blip) -> failCount = 1 on each
+        imgA.dispatchEvent(new Event('error'));
+        imgB.dispatchEvent(new Event('error'));
+        imgC.dispatchEvent(new Event('error'));
+        expect(imgA.getAttribute('src')).toBe('icons/fallback-favicon.svg');
+        expect(imgB.getAttribute('src')).toBe('icons/fallback-favicon.svg');
+        expect(imgC.getAttribute('src')).toBe('icons/fallback-favicon.svg');
+
+        const spyA = jest.spyOn(imgA, 'removeAttribute');
+        const spyB = jest.spyOn(imgB, 'removeAttribute');
+        const spyC = jest.spyOn(imgC, 'removeAttribute');
+
+        // At +1s: Tab A finishes loading ('complete') -> (a) immediate retry!
+        //         Tab B is already 'complete' -> (b) NO retry at +1s!
+        //         Tab C is still 'unloaded' -> (c) NO retry at +1s!
+        now += 1_000;
+        renderThreeTabs('complete', 'complete', 'unloaded', 1);
+        expect(spyA).toHaveBeenCalledWith('src');
+        expect(imgA.getAttribute('src')).toBe(iconA);
+        expect(spyB).not.toHaveBeenCalled();
+        expect(imgB.getAttribute('src')).toBe('icons/fallback-favicon.svg');
+        expect(spyC).not.toHaveBeenCalled();
+        expect(imgC.getAttribute('src')).toBe('icons/fallback-favicon.svg');
+
+        // At +30s from initial failure: both Tab B ('complete') and Tab C (still 'unloaded') retry via 30s backoff!
+        now += 29_500;
+        renderThreeTabs('complete', 'complete', 'unloaded', 2);
+        expect(spyB).toHaveBeenCalledWith('src');
+        expect(imgB.getAttribute('src')).toBe(iconB);
+        expect(spyC).toHaveBeenCalledWith('src');
+        expect(imgC.getAttribute('src')).toBe(iconC);
+
+        // (d) Simulate offline failure again on Tab B (failCount = 2), then network reconnects after only +2s:
+        //     window 'online' event immediately retries Tab B without waiting 30s!
+        imgB.dispatchEvent(new Event('error'));
+        expect(imgB.getAttribute('src')).toBe('icons/fallback-favicon.svg');
+        spyB.mockClear();
+        now += 2_000;
+        window.dispatchEvent(new Event('online'));
+        expect(spyB).toHaveBeenCalledWith('src');
+        expect(imgB.getAttribute('src')).toBe(iconB);
+
+        // (e) Permanent 404 cap on Tab B:
+        //     Tab B has already retried twice (failCount will become 3 on next error -> 3rd retry -> failCount = 4 -> stops!)
+        imgB.dispatchEvent(new Event('error')); // failCount = 3 (1 retry remaining)
+        spyB.mockClear();
+        window.dispatchEvent(new Event('online')); // Retry #3 executes
+        expect(spyB).toHaveBeenCalledTimes(1);
+
+        imgB.dispatchEvent(new Event('error')); // failCount = 4 (> FAVICON_MAX_RETRIES = 3)
+        spyB.mockClear();
+
+        now += 120_000;
+        renderThreeTabs('complete', 'complete', 'complete', 3);
+        window.dispatchEvent(new Event('online'));
+        expect(spyB).not.toHaveBeenCalled();
+        expect(imgB.getAttribute('src')).toBe('icons/fallback-favicon.svg');
+
+        // Changing favIconUrl to a new URL resets the counter and loads immediately
+        const freshUrl = 'https://example.com/fresh.png';
+        imgA.dispatchEvent(new Event('error'));
+        renderThreeTabs('complete', 'complete', 'complete', 4, freshUrl);
+        expect(imgA.getAttribute('src')).toBe(freshUrl);
+
+        spyA.mockRestore();
+        spyB.mockRestore();
+        spyC.mockRestore();
+    });
+
+    it('otherWindowRenderer handles loading -> complete, complete/unloaded 30s backoff, online recovery, and 3-retry cap', () => {
+        const iconUrl = 'https://remote.example.com/icon.png';
+        const makeWindows = (status20, status21, tick = 0) => ([
             { id: 1, type: 'normal', incognito: false, tabs: [{ id: 1, windowId: 1, title: 'Cur', url: 'https://cur.test' }] },
             {
                 id: 2,
                 type: 'normal',
                 incognito: false,
-                tabs: [{ id: 20, windowId: 2, groupId: -1, status, title, url: 'https://example.com', favIconUrl }],
+                tabs: [
+                    { id: 20, windowId: 2, groupId: -1, status: status20, title: `Remote A ${tick}`, url: 'https://remote.example.com/a', favIconUrl: iconUrl },
+                    { id: 21, windowId: 2, groupId: -1, status: status21, title: `Remote B ${tick}`, url: 'https://remote.example.com/b', favIconUrl: iconUrl },
+                ],
             },
         ]);
 
-        // 1. Initial loading render
-        otherWindowRenderer.renderOtherWindowsSection(makeWindows('loading'), 1, []);
-        const tabEl = otherWindowRenderer.getOtherTabElementsCache().get(20);
-        const img = tabEl.querySelector('.tab-favicon');
-        expect(img.getAttribute('src')).toBe(iconUrl);
+        // Tab 20 starts 'complete', Tab 21 starts 'unloaded'
+        otherWindowRenderer.renderOtherWindowsSection(makeWindows('complete', 'unloaded', 0), 1, []);
+        const img20 = otherWindowRenderer.getOtherTabElementsCache().get(20).querySelector('.tab-favicon');
+        const img21 = otherWindowRenderer.getOtherTabElementsCache().get(21).querySelector('.tab-favicon');
 
-        // 2. Error fires during loading -> switches to fallback
-        img.dispatchEvent(new Event('error'));
-        expect(img.getAttribute('src')).toBe('icons/fallback-favicon.svg');
+        // Failure #1 on both
+        img20.dispatchEvent(new Event('error'));
+        img21.dispatchEvent(new Event('error'));
+        expect(img20.getAttribute('src')).toBe('icons/fallback-favicon.svg');
+        expect(img21.getAttribute('src')).toBe('icons/fallback-favicon.svg');
 
-        // 3. Re-render at status: 'complete' with same favIconUrl -> clears src and retries!
-        const removeAttrSpy = jest.spyOn(img, 'removeAttribute');
-        otherWindowRenderer.renderOtherWindowsSection(makeWindows('complete'), 1, []);
-        expect(removeAttrSpy).toHaveBeenCalledWith('src');
-        expect(img.getAttribute('src')).toBe(iconUrl);
-        expect(img.classList.contains('hidden')).toBe(false);
+        const spy20 = jest.spyOn(img20, 'removeAttribute');
+        const spy21 = jest.spyOn(img21, 'removeAttribute');
 
-        // 4. Error fires a SECOND time at status: 'complete' -> subsequent 'complete' ticks never loop
-        img.dispatchEvent(new Event('error'));
-        expect(img.getAttribute('src')).toBe('icons/fallback-favicon.svg');
-        removeAttrSpy.mockClear();
+        // +1s: Tab 20 stays 'complete' (no retry yet); Tab 21 transitions 'unloaded' -> 'complete' (immediate retry!)
+        now += 1_000;
+        otherWindowRenderer.renderOtherWindowsSection(makeWindows('complete', 'complete', 1), 1, []);
+        expect(spy20).not.toHaveBeenCalled();
+        expect(spy21).toHaveBeenCalledWith('src');
+        expect(img21.getAttribute('src')).toBe(iconUrl);
 
-        for (let tick = 0; tick < 5; tick++) {
-            otherWindowRenderer.renderOtherWindowsSection(makeWindows('complete', `Remote Tab ${tick}`), 1, []);
-        }
-        expect(removeAttrSpy).not.toHaveBeenCalled();
-        expect(img.getAttribute('src')).toBe('icons/fallback-favicon.svg');
-        removeAttrSpy.mockRestore();
+        // +30s: Tab 20 retries via 30s backoff!
+        now += 30_000;
+        otherWindowRenderer.renderOtherWindowsSection(makeWindows('complete', 'complete', 2), 1, []);
+        expect(spy20).toHaveBeenCalledWith('src');
+        expect(img20.getAttribute('src')).toBe(iconUrl);
+
+        // Exhaust remaining retries on Tab 20 (already used 1 retry; 2 more retries allowed)
+        img20.dispatchEvent(new Event('error')); // failCount = 2
+        spy20.mockClear();
+        window.dispatchEvent(new Event('online')); // Retry #2 via online event
+        expect(spy20).toHaveBeenCalledTimes(1);
+
+        img20.dispatchEvent(new Event('error')); // failCount = 3
+        spy20.mockClear();
+        now += 30_000;
+        otherWindowRenderer.renderOtherWindowsSection(makeWindows('complete', 'complete', 3), 1, []); // Retry #3
+        expect(spy20).toHaveBeenCalledTimes(1);
+
+        img20.dispatchEvent(new Event('error')); // failCount = 4 -> capped!
+        spy20.mockClear();
+        now += 60_000;
+        otherWindowRenderer.renderOtherWindowsSection(makeWindows('complete', 'complete', 4), 1, []);
+        window.dispatchEvent(new Event('online'));
+        expect(spy20).not.toHaveBeenCalled();
+        expect(img20.getAttribute('src')).toBe('icons/fallback-favicon.svg');
+
+        spy20.mockRestore();
+        spy21.mockRestore();
     });
 });
 

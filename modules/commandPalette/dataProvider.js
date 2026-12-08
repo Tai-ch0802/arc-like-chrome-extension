@@ -2,22 +2,16 @@
  * Aggregates and ranks searchable items for the Spotlight Command Palette from five sources:
  * actions, workspaces, tabs (all windows), bookmarks (+ `tag:` scoping), and reading list.
  *
- * Maintains a session-level in-memory candidate corpus with pre-normalized lowercase fields
- * (`_lowerTitle`, `_lowerUrl`, `_domain`, `_tags`) and event-driven invalidation hooks so
- * typing consecutive characters performs zero redundant Chrome IPC round-trips.
+ * Maintains a session-level in-memory candidate corpus with pre-computed lowercase haystacks
+ * (`_lowerSearchText`) and event-driven invalidation hooks so consecutive keystrokes perform
+ * zero redundant Chrome IPC round-trips while preserving 100% BASE matching and ranking parity.
  */
 import * as state from '../stateManager.js';
 import * as api from '../apiManager.js';
 import * as readingListManager from '../readingListManager.js';
 import * as wsManager from '../workspace/workspaceManager.js';
 import * as tagManager from '../bookmark/tagManager.js';
-import {
-    compileSearchQueryPlan,
-    extractDomain,
-    bookmarkMatchesTags,
-    scoreNormalizedCandidate,
-    matchesAllLowerKeywords,
-} from '../utils/searchUtils.js';
+import { parseSearchQuery, bookmarkMatchesTags } from '../utils/searchUtils.js';
 import { buildActions } from './actions.js';
 import { openUrlInOrigin } from './panelBridge.js';
 import {
@@ -44,22 +38,26 @@ const EMPTY_ARRAY = Object.freeze([]);
 
 // --- Session-Level Candidate Corpus State ---
 
+/**
+ * Monotonically incremented whenever any corpus slice is built, rebuilt (including TTL expiry),
+ * or explicitly invalidated. Included in `sessionQueryCacheStateSig` so stale memoized results
+ * are never served after a corpus rebuild.
+ */
+let corpusBuildEpoch = 0;
+
 let tabsCorpus = null;
 let tabsCorpusVersion = -1;
 let tabsCorpusAt = 0;
-let tabsQueryFnRef = null;
 let tabsInFlightPromise = null;
 
 let rlCorpus = null;
 let rlCorpusVersion = -1;
 let rlCorpusAt = 0;
-let rlQueryFnRef = null;
 let rlInFlightPromise = null;
 
 let bookmarksCorpus = null;
 let bookmarksByIdMap = null;
 let bookmarksCorpusVersion = -1;
-let bookmarksTagsAppliedVersion = -1;
 let bookmarksSourceRef = null;
 let bookmarksSourceLen = -1;
 
@@ -81,11 +79,12 @@ const prefixNarrowCache = new WeakMap();
 
 /**
  * Explicitly invalidates cached Spotlight candidate corpus slice(s).
- * Called on Spotlight session initialization or from unit tests.
+ * Called on Spotlight session initialization or when underlying data is reset.
  * @param {'all'|'tabs'|'bookmarks'|'readingList'|'workspaces'|'actions'|'tags'} [domain='all']
  */
 export function invalidateSpotlightCorpus(domain = 'all') {
     invalidateSpotlightSession(domain);
+    corpusBuildEpoch++;
     sessionQueryCache.clear();
     if (domain === 'all' || domain === 'tabs') {
         tabsCorpus = null;
@@ -99,9 +98,6 @@ export function invalidateSpotlightCorpus(domain = 'all') {
         bookmarksCorpus = null;
         bookmarksByIdMap = null;
     }
-    if (domain === 'all' || domain === 'tags') {
-        bookmarksTagsAppliedVersion = -1;
-    }
     if (domain === 'all' || domain === 'workspaces') {
         workspacesCorpus = null;
     }
@@ -110,44 +106,29 @@ export function invalidateSpotlightCorpus(domain = 'all') {
     }
 }
 
-/**
- * Exposes a read-only view of the indexed Spotlight corpus for unit test assertions.
- */
-export function getSpotlightCorpusSnapshot() {
-    return {
-        tabs: tabsCorpus,
-        bookmarks: bookmarksCorpus,
-        readingList: rlCorpus,
-        workspaces: workspacesCorpus,
-        actions: actionsCorpus,
-    };
-}
-
 // --- Corpus Builders ---
 
 async function ensureTabsCorpus(now) {
     const versions = getSpotlightSessionVersions();
-    const currentQueryFn = typeof chrome !== 'undefined' ? (chrome.tabs?.query || null) : null;
 
     if (
         tabsCorpus !== null
         && tabsCorpusVersion === versions.tabs
-        && tabsQueryFnRef === currentQueryFn
         && (now - tabsCorpusAt) < SESSION_CORPUS_TTL_MS
     ) {
         return tabsCorpus;
     }
 
-    if (tabsInFlightPromise && tabsQueryFnRef === currentQueryFn) {
+    if (tabsInFlightPromise) {
         return tabsInFlightPromise;
     }
 
     const targetVersion = versions.tabs;
-    tabsQueryFnRef = currentQueryFn;
 
     tabsInFlightPromise = (async () => {
-        const allTabs = currentQueryFn
-            ? await Promise.resolve(currentQueryFn.call(chrome.tabs, {})).catch(() => [])
+        const queryFn = typeof chrome !== 'undefined' ? chrome.tabs?.query : null;
+        const allTabs = typeof queryFn === 'function'
+            ? await Promise.resolve(queryFn.call(chrome.tabs, {})).catch(() => [])
             : [];
         const selfUrl = (typeof chrome !== 'undefined' && typeof chrome.runtime?.getURL === 'function')
             ? chrome.runtime.getURL('spotlight.html')
@@ -159,18 +140,10 @@ async function ensureTabsCorpus(now) {
             const rawUrl = t.url || '';
             if (selfUrl && rawUrl.startsWith(selfUrl)) continue;
             const rawTitle = t.title || '';
-            const domain = extractDomain(rawUrl).toLowerCase();
 
             indexed.push({
-                id: t.id,
                 order: indexed.length,
-                _lowerTitle: rawTitle.toLowerCase(),
-                _lowerUrl: rawUrl.toLowerCase(),
-                _domain: domain,
-                _tags: EMPTY_ARRAY,
-                _active: Boolean(t.active),
-                _windowId: t.windowId,
-                _lastAccessed: typeof t.lastAccessed === 'number' ? t.lastAccessed : 0,
+                _lowerSearchText: `${rawTitle} ${rawUrl}`.toLowerCase(),
                 paletteItem: {
                     id: 'tab-' + t.id,
                     type: 'tab',
@@ -185,6 +158,7 @@ async function ensureTabsCorpus(now) {
             });
         }
 
+        corpusBuildEpoch++;
         // Only commit if not invalidated while IPC was in flight
         if (getSpotlightSessionVersions().tabs === targetVersion) {
             tabsCorpus = indexed;
@@ -200,23 +174,20 @@ async function ensureTabsCorpus(now) {
 
 async function ensureReadingListCorpus(now) {
     const versions = getSpotlightSessionVersions();
-    const currentRlFn = typeof chrome !== 'undefined' ? (chrome.readingList?.query || null) : null;
 
     if (
         rlCorpus !== null
         && rlCorpusVersion === versions.readingList
-        && rlQueryFnRef === currentRlFn
         && (now - rlCorpusAt) < SESSION_CORPUS_TTL_MS
     ) {
         return rlCorpus;
     }
 
-    if (rlInFlightPromise && rlQueryFnRef === currentRlFn) {
+    if (rlInFlightPromise) {
         return rlInFlightPromise;
     }
 
     const targetVersion = versions.readingList;
-    rlQueryFnRef = currentRlFn;
 
     rlInFlightPromise = (async () => {
         const entries = await readingListManager.getAllEntries().catch(() => []);
@@ -227,10 +198,7 @@ async function ensureReadingListCorpus(now) {
             const rawUrl = e.url || '';
             indexed[i] = {
                 order: i,
-                _lowerTitle: rawTitle.toLowerCase(),
-                _lowerUrl: rawUrl.toLowerCase(),
-                _domain: extractDomain(rawUrl).toLowerCase(),
-                _tags: EMPTY_ARRAY,
+                _lowerSearchText: `${rawTitle} ${rawUrl}`.toLowerCase(),
                 paletteItem: {
                     id: 'reading-' + rawUrl,
                     type: 'reading-list',
@@ -242,6 +210,7 @@ async function ensureReadingListCorpus(now) {
             };
         }
 
+        corpusBuildEpoch++;
         if (getSpotlightSessionVersions().readingList === targetVersion) {
             rlCorpus = indexed;
             rlCorpusVersion = targetVersion;
@@ -254,33 +223,6 @@ async function ensureReadingListCorpus(now) {
     return rlInFlightPromise;
 }
 
-function hydrateBookmarkTagsOnCorpus(entries, byIdMap, tagVer) {
-    for (let i = 0; i < entries.length; i++) {
-        entries[i]._tags = EMPTY_ARRAY;
-    }
-    if (typeof tagManager.getAllTags === 'function' && typeof tagManager.getBookmarkIdsForTag === 'function') {
-        const allTags = tagManager.getAllTags();
-        if (allTags && allTags.length > 0) {
-            for (let i = 0; i < allTags.length; i++) {
-                const tag = allTags[i];
-                const lowerTagName = (tag.name || '').toLowerCase();
-                if (!lowerTagName) continue;
-                const bIds = tagManager.getBookmarkIdsForTag(tag.id);
-                for (let j = 0; j < bIds.length; j++) {
-                    const entry = byIdMap.get(String(bIds[j]));
-                    if (!entry) continue;
-                    if (entry._tags === EMPTY_ARRAY) {
-                        entry._tags = [lowerTagName];
-                    } else if (!entry._tags.includes(lowerTagName)) {
-                        entry._tags.push(lowerTagName);
-                    }
-                }
-            }
-        }
-    }
-    bookmarksTagsAppliedVersion = tagVer;
-}
-
 function ensureBookmarksCorpus() {
     const versions = getSpotlightSessionVersions();
     const rawCache = state.getBookmarkCache() || EMPTY_ARRAY;
@@ -291,9 +233,6 @@ function ensureBookmarksCorpus() {
         && bookmarksSourceRef === rawCache
         && bookmarksSourceLen === rawCache.length
     ) {
-        if (bookmarksTagsAppliedVersion !== versions.tags && bookmarksByIdMap) {
-            hydrateBookmarkTagsOnCorpus(bookmarksCorpus, bookmarksByIdMap, versions.tags);
-        }
         return { list: bookmarksCorpus, byId: bookmarksByIdMap };
     }
 
@@ -306,21 +245,15 @@ function ensureBookmarksCorpus() {
 
         const rawTitle = b.title || '';
         const rawUrl = b.url || '';
-        const lowerTitle = typeof b._lowerTitle === 'string' ? b._lowerTitle : rawTitle.toLowerCase();
-        const lowerUrl = typeof b._lowerUrl === 'string' ? b._lowerUrl : rawUrl.toLowerCase();
-        const lowerDomain = typeof b._domain === 'string'
-            ? b._domain.toLowerCase()
-            : extractDomain(rawUrl).toLowerCase();
+        const lowerSearchText = (typeof b._lowerTitle === 'string' && typeof b._lowerUrl === 'string')
+            ? `${b._lowerTitle} ${b._lowerUrl}`
+            : `${rawTitle} ${rawUrl}`.toLowerCase();
         const strId = String(b.id);
 
         const entry = {
             id: strId,
-            raw: b,
             order: indexed.length,
-            _lowerTitle: lowerTitle,
-            _lowerUrl: lowerUrl,
-            _domain: lowerDomain,
-            _tags: EMPTY_ARRAY,
+            _lowerSearchText: lowerSearchText,
             paletteItem: {
                 id: 'bookmark-' + b.id,
                 type: 'bookmark',
@@ -334,8 +267,7 @@ function ensureBookmarksCorpus() {
         byId.set(strId, entry);
     }
 
-    hydrateBookmarkTagsOnCorpus(indexed, byId, versions.tags);
-
+    corpusBuildEpoch++;
     bookmarksCorpus = indexed;
     bookmarksByIdMap = byId;
     bookmarksCorpusVersion = versions.bookmarks;
@@ -375,10 +307,8 @@ function ensureWorkspacesCorpus() {
         const rawName = w.name || '';
         const tabCount = (w.tabSnapshot || []).length;
         indexed[i] = {
-            _lowerTitle: rawName.toLowerCase(),
-            _lowerUrl: '',
-            _domain: '',
-            _tags: EMPTY_ARRAY,
+            order: i,
+            _lowerSearchText: rawName.toLowerCase(),
             paletteItem: {
                 id: 'workspace-' + w.id,
                 type: 'workspace',
@@ -391,6 +321,7 @@ function ensureWorkspacesCorpus() {
         };
     }
 
+    corpusBuildEpoch++;
     workspacesCorpus = indexed;
     workspacesCorpusVersion = versions.workspaces;
     workspacesSignature = sig;
@@ -420,145 +351,73 @@ function ensureActionsCorpus() {
         const a = visibleActions[i];
         const label = api.getMessage(a.titleKey) || a.titleKey || '';
         indexed[i] = {
-            _lowerTitle: label.toLowerCase(),
-            _lowerUrl: '',
-            _domain: '',
-            _tags: EMPTY_ARRAY,
+            order: i,
+            _lowerSearchText: label.toLowerCase(),
             paletteItem: a,
         };
     }
 
+    corpusBuildEpoch++;
     actionsCorpus = indexed;
     actionsCorpusVersion = versions.actions;
     actionsSignature = sig;
     return indexed;
 }
 
-// --- Bounded Top-K Ranking & Filtering ---
+// --- BASE-Parity Substring Matching & Match-Position Ranking ---
 
-function insertTopK(top, maxK, paletteItem, score, order) {
+/**
+ * Maintains top `maxK` matches ordered by `(idx ASC, order ASC)`, producing
+ * 100% identical ordering and tie-breaking to BASE's stable `scored.sort((a, b) => a.score - b.score)`.
+ */
+function insertTopKByPosition(top, maxK, paletteItem, idx, order) {
     const len = top.length;
-    if (len === maxK && score <= top[len - 1].score) {
+    // Candidates arrive in strictly ascending `order`, so `idx >= top[len - 1].idx`
+    // can never beat or tie-break ahead of the current K-th entry.
+    if (len === maxK && idx >= top[len - 1].idx) {
         return;
     }
     let pos = len;
     while (pos > 0) {
         const prev = top[pos - 1];
-        if (score > prev.score || (score === prev.score && order < prev.order)) {
+        if (idx < prev.idx || (idx === prev.idx && order < prev.order)) {
             pos--;
         } else {
             break;
         }
     }
     if (len < maxK) {
-        top.splice(pos, 0, { paletteItem, score, order });
+        top.splice(pos, 0, { paletteItem, idx, order });
     } else if (pos < maxK) {
         top.pop();
-        top.splice(pos, 0, { paletteItem, score, order });
+        top.splice(pos, 0, { paletteItem, idx, order });
     }
 }
 
-function entryContainsTokens(entry, q, tokens) {
-    if (tokens.length <= 1) {
-        return entry._lowerTitle.includes(q) || (entry._lowerUrl.length > 0 && entry._lowerUrl.includes(q));
-    }
-    for (let i = 0; i < tokens.length; i++) {
-        const tok = tokens[i];
-        if (!entry._lowerTitle.includes(tok) && !entry._lowerUrl.includes(tok)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-function rankCorpusEntries(entries, q, tokens, { isTabGroup = false, capWhenEmpty = true, originWinId = null, now = 0 } = {}) {
+function filterAndRankByPosition(entries, q, { capWhenEmpty = true } = {}) {
     if (!q) {
-        if (!capWhenEmpty) {
-            const all = new Array(entries.length);
-            for (let i = 0; i < entries.length; i++) all[i] = entries[i].paletteItem;
-            return all;
-        }
-
-        if (isTabGroup && entries.length > 1) {
-            // Check whether any tab carries active / origin-window / recency signal
-            let hasContextSignal = false;
-            for (let i = 0; i < entries.length; i++) {
-                const e = entries[i];
-                if (e._active || e._lastAccessed > 0 || (originWinId !== null && e._windowId === originWinId)) {
-                    hasContextSignal = true;
-                    break;
-                }
-            }
-            if (hasContextSignal) {
-                const top = [];
-                for (let i = 0; i < entries.length; i++) {
-                    const e = entries[i];
-                    let ctxScore = 1;
-                    if (originWinId !== null && e._windowId === originWinId) ctxScore += 100;
-                    if (e._active) ctxScore += 200;
-                    if (e._lastAccessed > 0) {
-                        const ageMs = Math.max(0, now - e._lastAccessed);
-                        if (ageMs <= 5 * 60 * 1000) ctxScore += 50;
-                        else if (ageMs <= 60 * 60 * 1000) ctxScore += 20;
-                    }
-                    insertTopK(top, MAX_RESULTS_PER_GROUP, e.paletteItem, ctxScore, i);
-                }
-                return top.map((x) => x.paletteItem);
-            }
-        }
-
-        const count = Math.min(entries.length, MAX_RESULTS_PER_GROUP);
+        const count = capWhenEmpty ? Math.min(entries.length, MAX_RESULTS_PER_GROUP) : entries.length;
         const out = new Array(count);
         for (let i = 0; i < count; i++) out[i] = entries[i].paletteItem;
         return out;
     }
 
-    const maxBonus = isTabGroup ? 51 : 0;
     let candidatePool = entries;
     const prevNarrow = prefixNarrowCache.get(entries);
-    if (
-        tokens.length === 1
-        && prevNarrow
-        && q.length > prevNarrow.prefix.length
-        && q.startsWith(prevNarrow.prefix)
-    ) {
+    if (prevNarrow && q.length > prevNarrow.prefix.length && q.startsWith(prevNarrow.prefix)) {
         candidatePool = prevNarrow.subset;
     }
 
-    const matchedSubset = (tokens.length === 1 && entries.length >= 32) ? [] : null;
+    const matchedSubset = entries.length >= 32 ? [] : null;
     const top = [];
 
     for (let i = 0; i < candidatePool.length; i++) {
         const entry = candidatePool[i];
-        if (!entryContainsTokens(entry, q, tokens)) continue;
+        const idx = entry._lowerSearchText.indexOf(q);
+        if (idx < 0) continue;
         if (matchedSubset) matchedSubset.push(entry);
 
-        const minBaseRequired = top.length === MAX_RESULTS_PER_GROUP
-            ? Math.max(0, top[MAX_RESULTS_PER_GROUP - 1].score - maxBonus)
-            : 0;
-
-        let score = scoreNormalizedCandidate(
-            q,
-            tokens,
-            entry._lowerTitle,
-            entry._domain,
-            entry._lowerUrl,
-            minBaseRequired
-        );
-        if (score <= 0) continue;
-
-        if (isTabGroup) {
-            if (entry._active) score += 25;
-            if (originWinId !== null && entry._windowId === originWinId) score += 12;
-            if (entry._lastAccessed > 0) {
-                const ageMs = Math.max(0, now - entry._lastAccessed);
-                if (ageMs <= 5 * 60 * 1000) score += 14;
-                else if (ageMs <= 60 * 60 * 1000) score += 7;
-            }
-        }
-
-        const order = entry.order !== undefined ? entry.order : i;
-        insertTopK(top, MAX_RESULTS_PER_GROUP, entry.paletteItem, score, order);
+        insertTopKByPosition(top, MAX_RESULTS_PER_GROUP, entry.paletteItem, idx, entry.order);
     }
 
     if (matchedSubset) {
@@ -571,16 +430,12 @@ function rankCorpusEntries(entries, q, tokens, { isTabGroup = false, capWhenEmpt
 }
 
 /**
- * `tag:` query bookmark results (AND semantics: all required tags + all keywords).
- * Uses `tagManager` inverted lookup into `bookmarksByIdMap` for O(#tagged) speed
- * while staying live against in-memory tag edits.
+ * `tag:` query bookmark results (AND semantics: all required tags + all keywords,
+ * preserving original bookmark cache order capped at `MAX_RESULTS_PER_GROUP` as in BASE).
  */
 function getTaggedBookmarkResults(keywords, tags) {
     const { list, byId } = ensureBookmarksCorpus();
     if (list.length === 0) return [];
-
-    const joinedKeywords = keywords.join(' ');
-    const now = Date.now();
 
     if (typeof tagManager.getAllTags === 'function' && typeof tagManager.getBookmarkIdsForTag === 'function') {
         const allTags = tagManager.getAllTags();
@@ -619,8 +474,7 @@ function getTaggedBookmarkResults(keywords, tags) {
             if (keywords.length > 0) {
                 let allMatch = true;
                 for (let k = 0; k < keywords.length; k++) {
-                    const kw = keywords[k];
-                    if (!entry._lowerTitle.includes(kw) && !entry._lowerUrl.includes(kw)) {
+                    if (!entry._lowerSearchText.includes(keywords[k])) {
                         allMatch = false;
                         break;
                     }
@@ -630,26 +484,11 @@ function getTaggedBookmarkResults(keywords, tags) {
             matchedEntries.push(entry);
         }
 
-        // Preserve original bookmark tree order (or rank by relevance when keywords exist)
         matchedEntries.sort((a, b) => a.order - b.order);
-        if (keywords.length === 0) {
-            return matchedEntries.slice(0, MAX_RESULTS_PER_GROUP).map((e) => e.paletteItem);
-        }
-
-        const top = [];
-        for (let i = 0; i < matchedEntries.length; i++) {
-            const e = matchedEntries[i];
-            const score = scoreNormalizedCandidate(
-                joinedKeywords,
-                keywords,
-                e._lowerTitle,
-                e._domain,
-                e._lowerUrl,
-                0
-            ) || 1;
-            insertTopK(top, MAX_RESULTS_PER_GROUP, e.paletteItem, score, e.order);
-        }
-        return top.map((x) => x.paletteItem);
+        const count = Math.min(matchedEntries.length, MAX_RESULTS_PER_GROUP);
+        const out = new Array(count);
+        for (let i = 0; i < count; i++) out[i] = matchedEntries[i].paletteItem;
+        return out;
     }
 
     // Fallback when only getTagsForBookmark is mocked
@@ -658,8 +497,15 @@ function getTaggedBookmarkResults(keywords, tags) {
         const entry = list[i];
         const tagNames = tagManager.getTagsForBookmark(entry.id).map((t) => t.name);
         if (!bookmarkMatchesTags(tagNames, tags)) continue;
-        if (keywords.length > 0 && !matchesAllLowerKeywords(`${entry._lowerTitle} ${entry._lowerUrl}`, keywords)) {
-            continue;
+        if (keywords.length > 0) {
+            let allMatch = true;
+            for (let k = 0; k < keywords.length; k++) {
+                if (!entry._lowerSearchText.includes(keywords[k])) {
+                    allMatch = false;
+                    break;
+                }
+            }
+            if (!allMatch) continue;
         }
         out.push(entry.paletteItem);
         if (out.length >= MAX_RESULTS_PER_GROUP) break;
@@ -669,7 +515,8 @@ function getTaggedBookmarkResults(keywords, tags) {
 
 /**
  * Searches all Spotlight sources for the given query using the session-cached corpus.
- * Empty query returns guided top items from each source (all visible actions + capped groups).
+ * Empty query returns top items from each source in natural source order (all visible
+ * actions + capped groups).
  *
  * @param {string} query
  * @returns {Promise<Array<{type: string, titleKey: string, items: PaletteItem[]}>>}
@@ -677,34 +524,31 @@ function getTaggedBookmarkResults(keywords, tags) {
 export async function searchAll(query) {
     ensureSpotlightSessionListeners();
 
-    const plan = compileSearchQueryPlan(query || '');
-    if (plan.hasTags) {
-        const items = getTaggedBookmarkResults(plan.uniqueKeywords, plan.tags);
-        return items.length > 0
-            ? [{ type: 'bookmark', titleKey: 'cmdPaletteGroupBookmarks', items }]
-            : [];
+    const raw = typeof query === 'string' ? query.trim() : '';
+
+    if (raw.includes(':') || raw.includes('：')) {
+        const parsed = parseSearchQuery(raw);
+        if (parsed.tags.length > 0) {
+            const items = getTaggedBookmarkResults(parsed.keywords, parsed.tags);
+            return items.length > 0
+                ? [{ type: 'bookmark', titleKey: 'cmdPaletteGroupBookmarks', items }]
+                : [];
+        }
     }
 
-    const q = plan.lowerQuery;
-    const tokens = plan.uniqueKeywords;
+    const q = raw.toLowerCase();
     const now = Date.now();
-    const originWinId = getOriginWindowId();
-
-    // Fast path when both async corpora are already warm in memory: avoid Promise.all allocation!
     const versions = getSpotlightSessionVersions();
-    const currentTabsFn = typeof chrome !== 'undefined' ? (chrome.tabs?.query || null) : null;
-    const currentRlFn = typeof chrome !== 'undefined' ? (chrome.readingList?.query || null) : null;
 
     let tabEntries;
     let rlEntries;
 
+    // Fast path when both async corpora are already warm in memory: avoid Promise.all allocation
     const tabsWarm = tabsCorpus !== null
         && tabsCorpusVersion === versions.tabs
-        && tabsQueryFnRef === currentTabsFn
         && (now - tabsCorpusAt) < SESSION_CORPUS_TTL_MS;
     const rlWarm = rlCorpus !== null
         && rlCorpusVersion === versions.readingList
-        && rlQueryFnRef === currentRlFn
         && (now - rlCorpusAt) < SESSION_CORPUS_TTL_MS;
 
     if (tabsWarm && rlWarm) {
@@ -721,22 +565,22 @@ export async function searchAll(query) {
     const actionEntries = ensureActionsCorpus();
     const workspaceEntries = ensureWorkspacesCorpus();
 
-    const stateSig = `${versions.tabs}:${versions.bookmarks}:${versions.readingList}:${versions.workspaces}:${versions.actions}:${versions.tags}:${originWinId ?? 'n'}:${tabEntries.length}:${bookmarkEntries.length}:${rlEntries.length}:${ workspacesSignature}:${actionsSignature}`;
+    const stateSig = `${corpusBuildEpoch}:${versions.tabs}:${versions.bookmarks}:${versions.readingList}:${versions.workspaces}:${versions.actions}:${versions.tags}`;
     if (stateSig !== sessionQueryCacheStateSig) {
         sessionQueryCache.clear();
         sessionQueryCacheStateSig = stateSig;
     } else {
-        const memoGroups = sessionQueryCache.get(plan.trimmed);
+        const memoGroups = sessionQueryCache.get(q);
         if (memoGroups !== undefined) {
             return memoGroups;
         }
     }
 
-    const actions = rankCorpusEntries(actionEntries, q, tokens, { capWhenEmpty: false, now });
-    const workspaces = rankCorpusEntries(workspaceEntries, q, tokens, { now });
-    const tabs = rankCorpusEntries(tabEntries, q, tokens, { isTabGroup: true, originWinId, now });
-    const bookmarks = rankCorpusEntries(bookmarkEntries, q, tokens, { now });
-    const readingList = rankCorpusEntries(rlEntries, q, tokens, { now });
+    const actions = filterAndRankByPosition(actionEntries, q, { capWhenEmpty: false });
+    const workspaces = filterAndRankByPosition(workspaceEntries, q);
+    const tabs = filterAndRankByPosition(tabEntries, q);
+    const bookmarks = filterAndRankByPosition(bookmarkEntries, q);
+    const readingList = filterAndRankByPosition(rlEntries, q);
 
     const groups = [];
     if (actions.length > 0) {
@@ -759,6 +603,6 @@ export async function searchAll(query) {
         const oldest = sessionQueryCache.keys().next().value;
         sessionQueryCache.delete(oldest);
     }
-    sessionQueryCache.set(plan.trimmed, groups);
+    sessionQueryCache.set(q, groups);
     return groups;
 }

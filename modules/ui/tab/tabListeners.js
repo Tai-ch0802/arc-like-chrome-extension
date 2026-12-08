@@ -91,7 +91,6 @@ export function initTabListeners(container, deps) {
             const newCollapsedState = !groupData.collapsed;
             if (content) {
                 content.style.display = newCollapsedState ? 'none' : 'block';
-                if (content._state) content._state.collapsed = newCollapsedState;
             }
             if (arrow) arrow.classList.toggle('is-collapsed', newCollapsedState);
             if (audioBadge) {

@@ -8,7 +8,7 @@ import * as wsManager from '../workspace/workspaceManager.js';
 import { EDIT_ICON_SVG, renderIcon } from '../icons.js';
 import { otherWindowsList } from './elements.js';
 import { GROUP_COLORS, hexToRgba } from './groupColors.js';
-import { applyAudioButtonState, createGroupAudioIndicator } from './tabRenderer.js';
+import { applyAudioButtonState } from './tabRenderer.js';
 import { reconcileChildrenFast } from './tab/reconcileChildren.js';
 import { hasPlayingAudio } from '../utils/tabAudioUtils.js';
 import { getPinnedWindow } from '../window/pinnedWindowStore.js';
@@ -20,6 +20,8 @@ const CALL_MERGE_15_SVG = renderIcon('call_merge', { size: 15 });
 const PUSH_PIN_13_SVG = renderIcon('push_pin', { size: 13 });
 const VOLUME_UP_14_SVG = renderIcon('volume_up', { size: 14 });
 const FALLBACK_FAVICON = 'icons/fallback-favicon.svg';
+const FAVICON_RETRY_BACKOFF_MS = 30_000;
+const FAVICON_MAX_RETRIES = 3;
 
 let cachedOtherTabProto = null;
 let cachedOtherTabProtoDoc = null;
@@ -259,6 +261,24 @@ function resolveFaviconSrc(favIconUrl) {
     return (favIconUrl && favIconUrl.startsWith('http')) ? favIconUrl : FALLBACK_FAVICON;
 }
 
+function retryFailedOtherFaviconsOnOnline() {
+    for (const tabItem of otherTabElementsCache.values()) {
+        const st = tabItem._state;
+        const favicon = tabItem._refs && tabItem._refs.favicon;
+        if (!st || !favicon || !st.faviconFailed) continue;
+        if (st.faviconFailCount > FAVICON_MAX_RETRIES) continue;
+        const nextSrc = resolveFaviconSrc(st.favIconUrl);
+        if (nextSrc === FALLBACK_FAVICON) continue;
+        st.faviconFailed = false;
+        favicon.removeAttribute('src');
+        favicon.src = nextSrc;
+    }
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('online', retryFailedOtherFaviconsOnOnline, { passive: true });
+}
+
 function toggleWindowFolder(folderItem) {
     const refs = folderItem._refs;
     const st = folderItem._state;
@@ -480,8 +500,9 @@ function createOtherWindowTabElement(tab) {
         status: rawStatus,
         favIconUrl: rawFavIcon,
         faviconFailed: false,
-        faviconFailedAtComplete: false,
-        faviconRetriedAtComplete: false,
+        faviconLastFailedAt: 0,
+        faviconFailCount: 0,
+        faviconFailedStatus: '',
         windowId: tab.windowId,
         groupId,
     };
@@ -489,7 +510,9 @@ function createOtherWindowTabElement(tab) {
     favicon.onerror = () => {
         if (favicon.getAttribute('src') === FALLBACK_FAVICON) return;
         stateObj.faviconFailed = true;
-        stateObj.faviconFailedAtComplete = stateObj.status === 'complete';
+        stateObj.faviconLastFailedAt = Date.now();
+        stateObj.faviconFailCount = (stateObj.faviconFailCount || 0) + 1;
+        stateObj.faviconFailedStatus = stateObj.status || '';
         favicon.src = FALLBACK_FAVICON;
     };
 
@@ -572,35 +595,25 @@ function updateOtherWindowTabElement(tabItem, tab) {
         const wasFailed = st.faviconFailed;
         st.favIconUrl = rawFavIcon;
         st.faviconFailed = false;
-        st.faviconFailedAtComplete = false;
-        st.faviconRetriedAtComplete = false;
+        st.faviconLastFailedAt = 0;
+        st.faviconFailCount = 0;
+        st.faviconFailedStatus = '';
         if (prevSrc !== nextSrc || wasFailed) {
             if (wasFailed) {
                 refs.favicon.removeAttribute('src');
             }
             refs.favicon.src = nextSrc;
         }
-    } else if (urlChanged && st.faviconFailed) {
-        const nextSrc = resolveFaviconSrc(rawFavIcon);
-        st.faviconFailed = false;
-        st.faviconFailedAtComplete = false;
-        st.faviconRetriedAtComplete = rawStatus === 'complete';
-        if (nextSrc !== FALLBACK_FAVICON) {
-            refs.favicon.removeAttribute('src');
-            refs.favicon.src = nextSrc;
-        }
-    } else if (
-        st.faviconFailed
-        && !st.faviconFailedAtComplete
-        && !st.faviconRetriedAtComplete
-        && rawStatus === 'complete'
-    ) {
+    } else if (st.faviconFailed && st.faviconFailCount <= FAVICON_MAX_RETRIES) {
         const nextSrc = resolveFaviconSrc(rawFavIcon);
         if (nextSrc !== FALLBACK_FAVICON) {
-            st.faviconFailed = false;
-            st.faviconRetriedAtComplete = true;
-            refs.favicon.removeAttribute('src');
-            refs.favicon.src = nextSrc;
+            const completedAfterNonCompleteFail = st.faviconFailedStatus !== 'complete' && rawStatus === 'complete';
+            const backoffElapsed = (Date.now() - st.faviconLastFailedAt) >= FAVICON_RETRY_BACKOFF_MS;
+            if (completedAfterNonCompleteFail || backoffElapsed) {
+                st.faviconFailed = false;
+                refs.favicon.removeAttribute('src');
+                refs.favicon.src = nextSrc;
+            }
         }
     }
 
