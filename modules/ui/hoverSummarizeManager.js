@@ -87,6 +87,7 @@ export function init() {
 
     if (!windowScrollBound) {
         window.addEventListener('scroll', handleScroll, { passive: true });
+        document.addEventListener('scroll', handleScroll, { passive: true });
         windowScrollBound = true;
     }
 }
@@ -118,9 +119,12 @@ export function removeFromCache(tabId) {
 
 /**
  * Passive scroll handler: immediately cancels pending hover timers and hides any
- * visible/lingering tooltip so popups never appear under the cursor during scrolling.
+ * visible/lingering tooltip when the document scrolls or when an ancestor scroll
+ * container holding the currently hovered row scrolls. Ignores unrelated inner
+ * scrollable elements (such as `#newswire-list`).
+ * @param {Event} [event]
  */
-function handleScroll() {
+function handleScroll(event) {
     if (
         hoverTimerId === null &&
         currentHoveredTabId === null &&
@@ -128,6 +132,11 @@ function handleScroll() {
         !tooltip.isHoverTooltipActive()
     ) {
         return;
+    }
+    if (event && event.target instanceof Element) {
+        if (!currentHoveredItem || !event.target.contains(currentHoveredItem)) {
+            return;
+        }
     }
     clearHoverState();
     tooltip.hideImmediately();

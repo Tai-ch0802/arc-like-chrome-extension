@@ -221,14 +221,13 @@ function renderAll(events) {
 
 /**
  * 單次 DocumentFragment 批次插入即時事件於頂部(events 新→舊)。
- * 當使用者位於列表頂部(scrollTop === 0 / <= AT_TOP_PX)時跳過 scrollHeight 讀取,避免強制同步 reflow。
+ * 捲動位置維持交由瀏覽器原生 scroll anchoring(overflow-anchor: auto):
+ * 無論列表未達上限或已達 300 列上限(trimRows 自底部回收等量列),皆能在零 scrollHeight
+ * 強制同步 reflow 讀取下穩定錨定使用者正在閱讀的可視列。
  */
 function prependEvents(events) {
     if (!events.length || !els?.list) return;
     const list = els.list;
-    const currentScrollTop = list.scrollTop;
-    const keepPosition = currentScrollTop > 0 && currentScrollTop > AT_TOP_PX;
-    const prevHeight = keepPosition ? list.scrollHeight : 0;
 
     const frag = document.createDocumentFragment();
     const renderCount = Math.min(events.length, MAX_ROWS);
@@ -243,9 +242,6 @@ function prependEvents(events) {
     list.insertBefore(frag, list.firstChild);
     trimRows();
 
-    if (keepPosition) {
-        list.scrollTop = currentScrollTop + (list.scrollHeight - prevHeight);
-    }
     // BASE-025: live-inserted rows must respect an active search query
     // (coalesced once per burst rather than once per item).
     document.dispatchEvent(new CustomEvent('sectionContentRerendered', { detail: { section: 'newswire' } }));

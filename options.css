@@ -22,9 +22,9 @@ body {
     cursor: pointer;
     color: var(--text-color-primary, #cdd6f4);
     font-size: 14px;
-    transition: background-color var(--arc-motion-short, 140ms) var(--arc-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
-        color var(--arc-motion-short, 140ms) var(--arc-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
-        transform var(--arc-motion-short, 140ms) var(--arc-easing-standard, cubic-bezier(0.2, 0, 0, 1));
+    transition: background-color var(--arc-motion-short, 120ms) var(--arc-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
+        color var(--arc-motion-short, 120ms) var(--arc-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
+        transform var(--arc-motion-short, 120ms) var(--arc-easing-standard, cubic-bezier(0.2, 0, 0, 1));
 }
 .opt-nav__item:hover { background: var(--element-bg-hover-color, #383a4a); }
 .opt-nav__item:active { transform: scale(0.98); }
@@ -84,7 +84,7 @@ body {
     cursor: pointer;
     text-align: left;
     border-radius: 6px;
-    transition: background-color var(--arc-motion-short, 140ms) var(--arc-easing-standard, cubic-bezier(0.2, 0, 0, 1));
+    transition: background-color var(--arc-motion-short, 120ms) var(--arc-easing-standard, cubic-bezier(0.2, 0, 0, 1));
 }
 .newswire-card-toggle:hover { background-color: var(--element-bg-hover-color, #383a4a); }
 .newswire-card-toggle:focus-visible { outline: none; box-shadow: var(--arc-focus-ring); }
@@ -94,7 +94,7 @@ body {
     display: inline-block;
     margin-right: 8px;
     color: var(--text-color-secondary, #6c7086);
-    transition: transform var(--arc-motion-short, 140ms) var(--arc-easing-standard, cubic-bezier(0.2, 0, 0, 1));
+    transition: transform var(--arc-motion-short, 120ms) var(--arc-easing-standard, cubic-bezier(0.2, 0, 0, 1));
 }
 .newswire-card-toggle[aria-expanded="true"] .opt-row__label::before { transform: rotate(90deg); }
 
@@ -122,9 +122,9 @@ body {
     padding: 4px;
     border-radius: 4px;
     display: inline-flex;
-    transition: background-color var(--arc-motion-short, 140ms) var(--arc-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
-        opacity var(--arc-motion-short, 140ms) var(--arc-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
-        transform var(--arc-motion-short, 140ms) var(--arc-easing-standard, cubic-bezier(0.2, 0, 0, 1));
+    transition: background-color var(--arc-motion-short, 120ms) var(--arc-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
+        opacity var(--arc-motion-short, 120ms) var(--arc-easing-standard, cubic-bezier(0.2, 0, 0, 1)),
+        transform var(--arc-motion-short, 120ms) var(--arc-easing-standard, cubic-bezier(0.2, 0, 0, 1));
 }
 .routing-icon-btn:hover { opacity: 1; background: var(--element-bg-hover-color, rgba(128,128,128,.2)); }
 .routing-icon-btn:active { transform: scale(0.98); }
@@ -135,6 +135,15 @@ body {
 #routing-add-rule-btn { margin-top: 8px; }
 
 @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
+
     .newswire-card-toggle .opt-row__label::before {
         transition: none !important;
     }

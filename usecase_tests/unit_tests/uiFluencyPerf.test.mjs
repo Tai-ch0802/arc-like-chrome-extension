@@ -3,10 +3,10 @@
  *
  * Unit tests for BASE-032 UI Fluency & CSS Rendering Pipeline optimizations:
  * 1. newswireRenderer burst batching, single sectionContentRerendered dispatch,
- *    300-row cap enforcement, zero-reflow scrollTop=0 fast path, and XSS/dataset integrity.
- * 2. hoverSummarizeManager + hoverTooltip scroll-triggered hover cancellation,
+ *    300-row cap enforcement, zero-reflow native scroll anchoring, and XSS/dataset integrity.
+ * 2. hoverSummarizeManager + hoverTooltip scoped scroll-triggered hover cancellation,
  *    intra-row mouseover/mouseout deduplication, and single read-before-write tooltip layout.
- * 3. sidepanel.css & options.css compositor-only transition and containment contracts.
+ * 3. sidepanel.css, options.css & dragDropManager reduced-motion, non-reflow transition, and containment contracts.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,8 +17,11 @@ import {
 } from '../../modules/ui/newswireRenderer.js';
 import * as hoverSummarize from '../../modules/ui/hoverSummarizeManager.js';
 import * as hoverTooltip from '../../modules/ui/hoverTooltip.js';
+import * as dragDrop from '../../modules/dragDropManager.js';
 import * as state from '../../modules/stateManager.js';
 import * as searchManager from '../../modules/searchManager.js';
+
+let searchManagerInitialized = false;
 
 function createNewswireDom() {
     document.body.innerHTML = `
@@ -230,51 +233,70 @@ describe('newswireRenderer high-frequency stream batching & zero-reflow fluency'
         expect(list.lastElementChild.dataset.eventId).toBe('tree:ev-121');
     });
 
-    it('skips scrollHeight reflow reads when scrollTop === 0 and compensates scrollTop when scrolled down', async () => {
+    it('relies on native scroll anchoring with zero scrollHeight forced-layout reads whether at top, scrolled down, or at the 300-row cap', async () => {
+        // Seed 300 rows so subsequent prepends exercise trimRows() at the 300-row cap
+        const initial = [];
+        for (let i = MAX_NEWSWIRE_ROWS; i >= 1; i--) {
+            initial.push(makeNewswireEvent(i));
+        }
+        initialStateResponse = {
+            enabledAny: true,
+            events: initial,
+            lastSeenTs: 0,
+        };
+
         await initNewswireSection();
         const list = document.getElementById('newswire-list');
+        expect(list.childElementCount).toBe(MAX_NEWSWIRE_ROWS);
 
         let scrollHeightReads = 0;
-        let simulatedScrollHeight = 600;
         Object.defineProperty(list, 'scrollHeight', {
             configurable: true,
             get() {
                 scrollHeightReads += 1;
-                return simulatedScrollHeight;
+                return 7800;
             },
         });
 
-        // Case 1: user is at top of feed (scrollTop === 0) → ZERO scrollHeight reads!
+        // Case 1: user is at top of feed (scrollTop === 0) → ZERO scrollHeight reads
         list.scrollTop = 0;
         emitRuntimeMessage({
             type: 'newswire:events',
-            events: [makeNewswireEvent(10), makeNewswireEvent(9)],
+            events: [makeNewswireEvent(302), makeNewswireEvent(301)],
         });
         await Promise.resolve();
 
         expect(scrollHeightReads).toBe(0);
         expect(list.scrollTop).toBe(0);
+        expect(list.childElementCount).toBe(MAX_NEWSWIRE_ROWS);
 
-        // Case 2: user is scrolled down reading older items (scrollTop = 120 > AT_TOP_PX)
-        list.scrollTop = 120;
-        let readPhase = 0;
-        Object.defineProperty(list, 'scrollHeight', {
+        // Case 2: user is scrolled down reading older items at the 300-row cap (scrollTop = 600)
+        // Must NOT read scrollHeight and must NOT manually overwrite browser scroll anchoring on scrollTop!
+        list.scrollTop = 600;
+        let manualScrollTopWrites = 0;
+        let currentScrollTop = 600;
+        Object.defineProperty(list, 'scrollTop', {
             configurable: true,
             get() {
-                scrollHeightReads += 1;
-                readPhase += 1;
-                return readPhase === 1 ? 600 : 690; // +90px added at top
+                return currentScrollTop;
+            },
+            set(next) {
+                manualScrollTopWrites += 1;
+                currentScrollTop = next;
             },
         });
 
         emitRuntimeMessage({
             type: 'newswire:events',
-            events: [makeNewswireEvent(13), makeNewswireEvent(12), makeNewswireEvent(11)],
+            events: [makeNewswireEvent(305), makeNewswireEvent(304), makeNewswireEvent(303)],
         });
         await Promise.resolve();
 
-        expect(scrollHeightReads).toBe(2);
-        expect(list.scrollTop).toBe(210); // 120 + (690 - 600)
+        expect(scrollHeightReads).toBe(0);
+        expect(manualScrollTopWrites).toBe(0);
+        expect(list.childElementCount).toBe(MAX_NEWSWIRE_ROWS);
+        expect(list.firstElementChild.dataset.eventId).toBe('tree:ev-305');
+        expect(list.lastElementChild.dataset.eventId).toBe('tree:ev-6');
     });
 
     it('preserves textContent XSS safety, dataset.title/source/url integrity, and delegated link clicks', async () => {
@@ -351,6 +373,12 @@ describe('newswireRenderer high-frequency stream batching & zero-reflow fluency'
 
         const tailBeforeRecycle = list.lastElementChild;
 
+        // Ensure searchManager listens to sectionContentRerendered behaviorally (no test-only export calls)
+        if (!searchManagerInitialized) {
+            searchManager.initialize();
+            searchManagerInitialized = true;
+        }
+
         // Activate search for 'CPI' -> 299 non-matching rows (including tailBeforeRecycle) become .hidden
         searchInput.value = 'CPI';
         await searchManager.handleSearch();
@@ -373,8 +401,8 @@ describe('newswireRenderer high-frequency stream batching & zero-reflow fluency'
         // Confirm the exact recycled DOM element was reused at the top of the list
         expect(list.firstElementChild).toBe(tailBeforeRecycle);
 
-        // Run dynamic section refilter (what sectionContentRerendered triggers)
-        searchManager.refilterDynamicSections();
+        // Wait for searchManager's 120ms debounced sectionContentRerendered handler to refilter
+        await new Promise((r) => setTimeout(r, 160));
 
         // Both new non-matching rows (including recycled tailBeforeRecycle) MUST be hidden, while matching row #300 stays visible!
         expect(list.firstElementChild.classList.contains('hidden')).toBe(true);
@@ -393,7 +421,35 @@ describe('hoverSummarizeManager & hoverTooltip scroll cancellation and layout fl
 
         globalThis.chrome = {
             i18n: { getMessage: () => '' },
-            storage: { onChanged: { addListener: () => {} } },
+            storage: {
+                local: {
+                    get: (_defaults, cb) => {
+                        const res = typeof _defaults === 'object' && _defaults !== null && !Array.isArray(_defaults)
+                            ? { ..._defaults }
+                            : {};
+                        if (typeof cb === 'function') cb(res);
+                        return Promise.resolve(res);
+                    },
+                    set: (_items, cb) => {
+                        if (typeof cb === 'function') cb();
+                        return Promise.resolve();
+                    },
+                },
+                sync: {
+                    get: (_defaults, cb) => {
+                        const res = typeof _defaults === 'object' && _defaults !== null && !Array.isArray(_defaults)
+                            ? { ..._defaults }
+                            : {};
+                        if (typeof cb === 'function') cb(res);
+                        return Promise.resolve(res);
+                    },
+                    set: (_items, cb) => {
+                        if (typeof cb === 'function') cb();
+                        return Promise.resolve();
+                    },
+                },
+                onChanged: { addListener: () => {} },
+            },
             commands: { getAll: async () => [] },
             runtime: {},
             tabs: {
@@ -426,6 +482,11 @@ describe('hoverSummarizeManager & hoverTooltip scroll cancellation and layout fl
                         <span class="tab-title">Article 102</span>
                     </div>
                 </div>
+                <section id="newswire-section">
+                    <div id="newswire-list">
+                        <div class="newswire-item">Headline</div>
+                    </div>
+                </section>
             </div>
         `;
 
@@ -438,54 +499,84 @@ describe('hoverSummarizeManager & hoverTooltip scroll cancellation and layout fl
         jest.useRealTimers();
     });
 
-    it('immediately cancels pending hover timer and restores native title when #content-container scrolls', async () => {
-        const contentContainer = document.getElementById('content-container');
+    it('preserves pending hover timer & visible tooltip when an unrelated inner container (#newswire-list) scrolls, and cancels on document/window scroll', async () => {
+        const newswireList = document.getElementById('newswire-list');
         const row = document.querySelector('.tab-item[data-tab-id="101"]');
 
-        row.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-        // Native title is stashed while hover is pending
-        expect(row.hasAttribute('title')).toBe(false);
-        expect(row.dataset.hoverNativeTitle).toContain('Article 101');
-
-        // Advance halfway through 2000ms debounce, then scroll #content-container
-        jest.advanceTimersByTime(900);
-        contentContainer.dispatchEvent(new Event('scroll'));
-
-        // Native title must be restored immediately on scroll
-        expect(row.getAttribute('title')).toContain('Article 101');
-        expect(row.dataset.hoverNativeTitle).toBeUndefined();
-
-        // Advance well past 2000ms debounce: summarize must NOT fire!
-        jest.advanceTimersByTime(2500);
-        await Promise.resolve();
-
-        expect(tabGetCalls).toBe(0);
-        const tt = document.querySelector('.hover-tooltip');
-        expect(tt ? tt.classList.contains('visible') : false).toBe(false);
-    });
-
-    it('hides an already-visible tooltip immediately when scrolling occurs', () => {
-        const contentContainer = document.getElementById('content-container');
-        const row = document.querySelector('.tab-item[data-tab-id="101"]');
-
-        // Force-show a summary tooltip and flush rAF
         const origRaf = globalThis.requestAnimationFrame;
         globalThis.requestAnimationFrame = (cb) => {
             cb(0);
             return 1;
         };
+
         try {
-            hoverTooltip.showSummary('Cached concise summary', 'developer.chrome.com', row);
+            row.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+            expect(row.hasAttribute('title')).toBe(false);
+            expect(row.dataset.hoverNativeTitle).toContain('Article 101');
+
+            // Advance halfway through 2000ms debounce, then scroll unrelated inner #newswire-list
+            jest.advanceTimersByTime(900);
+            newswireList.dispatchEvent(new Event('scroll'));
+
+            // Pending hover state MUST stay intact (not cancelled by #newswire-list capture scroll!)
+            expect(row.hasAttribute('title')).toBe(false);
+            expect(row.dataset.hoverNativeTitle).toContain('Article 101');
+
+            // Finish remaining debounce -> fallback summary tooltip opens and becomes visible
+            jest.advanceTimersByTime(1200);
+            for (let tick = 0; tick < 8; tick++) {
+                await Promise.resolve();
+            }
+
+            expect(tabGetCalls).toBe(1);
+            const tt = document.querySelector('.hover-tooltip');
+            expect(tt).not.toBeNull();
+            expect(tt.classList.contains('visible')).toBe(true);
+
+            // Scroll #newswire-list again while tooltip is visible -> tooltip MUST remain visible
+            newswireList.dispatchEvent(new Event('scroll'));
+            expect(tt.classList.contains('visible')).toBe(true);
+
+            // Scroll document/window -> tooltip MUST hide immediately and restore native title
+            document.dispatchEvent(new Event('scroll'));
+            expect(tt.classList.contains('visible')).toBe(false);
+            expect(row.getAttribute('title')).toContain('Article 101');
+            expect(row.dataset.hoverNativeTitle).toBeUndefined();
         } finally {
             globalThis.requestAnimationFrame = origRaf;
         }
+    });
 
-        const tt = document.querySelector('.hover-tooltip');
-        expect(tt).not.toBeNull();
-        expect(tt.classList.contains('visible')).toBe(true);
+    it('cancels pending hover timer and hides visible tooltip when window or an ancestor containing the hovered row scrolls', async () => {
+        const contentContainer = document.getElementById('content-container');
+        const row101 = document.querySelector('.tab-item[data-tab-id="101"]');
+        const row102 = document.querySelector('.tab-item[data-tab-id="102"]');
 
+        // 1) Ancestor element containing the hovered row scrolls -> cancels pending hover timer
+        row101.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+        expect(row101.hasAttribute('title')).toBe(false);
+
+        jest.advanceTimersByTime(900);
         contentContainer.dispatchEvent(new Event('scroll'));
-        expect(tt.classList.contains('visible')).toBe(false);
+
+        expect(row101.getAttribute('title')).toContain('Article 101');
+        expect(row101.dataset.hoverNativeTitle).toBeUndefined();
+
+        jest.advanceTimersByTime(2500);
+        await Promise.resolve();
+        expect(tabGetCalls).toBe(0);
+
+        // 2) Window scroll -> cancels pending hover timer on row102 immediately
+        row102.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+        expect(row102.hasAttribute('title')).toBe(false);
+
+        jest.advanceTimersByTime(500);
+        window.dispatchEvent(new Event('scroll'));
+
+        expect(row102.getAttribute('title')).toContain('Article 102');
+        jest.advanceTimersByTime(2500);
+        await Promise.resolve();
+        expect(tabGetCalls).toBe(0);
     });
 
     it('deduplicates intra-row mouseover/mouseout across child elements without restarting the debounce', async () => {
@@ -539,6 +630,79 @@ describe('hoverSummarizeManager & hoverTooltip scroll cancellation and layout fl
     });
 });
 
+describe('dragDropManager reduced-motion Sortable animation sync', () => {
+    let origMatchMedia;
+    let origSortable;
+
+    beforeEach(() => {
+        origMatchMedia = window.matchMedia;
+        origSortable = globalThis.Sortable;
+        dragDrop.resetSortableInstances();
+    });
+
+    afterEach(() => {
+        dragDrop.resetSortableInstances();
+        window.matchMedia = origMatchMedia;
+        globalThis.Sortable = origSortable;
+    });
+
+    it('passes animation: 0 when prefers-reduced-motion: reduce matches and updates live Sortable instances on media change', () => {
+        let reduceMatches = true;
+        const changeListeners = new Set();
+        window.matchMedia = jest.fn((query) => ({
+            media: query,
+            get matches() {
+                return reduceMatches;
+            },
+            addEventListener: (type, cb) => {
+                if (type === 'change') changeListeners.add(cb);
+            },
+            removeEventListener: (type, cb) => {
+                if (type === 'change') changeListeners.delete(cb);
+            },
+        }));
+
+        const created = [];
+        globalThis.Sortable = class MockSortable {
+            constructor(el, opts) {
+                this.el = el;
+                this.options = { ...opts };
+                created.push(this);
+            }
+            option(key, val) {
+                if (val === undefined) return this.options[key];
+                this.options[key] = val;
+            }
+            destroy() {}
+        };
+
+        document.body.innerHTML = `
+            <div id="tab-list"><div class="tab-group-content"></div></div>
+            <div id="bookmark-list"><div class="folder-content"></div></div>
+        `;
+
+        dragDrop.initialize(jest.fn(), jest.fn());
+        expect(created).toHaveLength(4);
+        for (const inst of created) {
+            expect(inst.option('animation')).toBe(0);
+        }
+
+        // Toggle prefers-reduced-motion off -> live Sortable instances update to 150ms
+        reduceMatches = false;
+        for (const cb of changeListeners) cb({ matches: false });
+        for (const inst of created) {
+            expect(inst.option('animation')).toBe(150);
+        }
+
+        // Toggle prefers-reduced-motion back on -> live Sortable instances update back to 0ms
+        reduceMatches = true;
+        for (const cb of changeListeners) cb({ matches: true });
+        for (const inst of created) {
+            expect(inst.option('animation')).toBe(0);
+        }
+    });
+});
+
 describe('CSS compositing & containment contracts (sidepanel.css, options.css)', () => {
     const repoRoot = path.resolve(process.cwd());
     const sidepanelCss = fs.readFileSync(path.join(repoRoot, 'sidepanel.css'), 'utf8');
@@ -550,17 +714,18 @@ describe('CSS compositing & containment contracts (sidepanel.css, options.css)',
         expect(optionsCss).not.toMatch(/transition\s*:\s*all\b/);
     });
 
-    it('preserves [hidden] { display: none !important } and snappy 140ms cubic-bezier(0.2, 0, 0, 1) motion tokens', () => {
+    it('preserves [hidden] { display: none !important } and BASE 120ms --arc-anim-duration-fast motion token', () => {
         expect(sidepanelCss).toMatch(/\[hidden\][\s\S]*?display:\s*none\s*!important/);
-        expect(sidepanelCss).toContain('--arc-anim-duration-fast: 140ms;');
+        expect(sidepanelCss).toContain('--arc-anim-duration-fast: 120ms;');
         expect(sidepanelCss).toContain('cubic-bezier(0.2, 0, 0, 1)');
     });
 
-    it('applies overscroll-behavior: contain, layout/style containment, and prefers-reduced-motion blocks', () => {
+    it('restores universal prefers-reduced-motion rules and removes mismatched 34px contain-intrinsic-size while keeping layout/style containment', () => {
         expect(sidepanelCss).toContain('overscroll-behavior: contain;');
         expect(sidepanelCss).toContain('contain: layout style;');
-        expect(sidepanelCss).toContain('@media (prefers-reduced-motion: reduce)');
+        expect(sidepanelCss).not.toContain('contain-intrinsic-size: auto 34px');
+        expect(sidepanelCss).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\*,\s*\*::before,\s*\*::after\s*\{[\s\S]*?transition-duration:\s*0\.01ms\s*!important/);
         expect(optionsCss).toContain('overscroll-behavior: contain;');
-        expect(optionsCss).toContain('@media (prefers-reduced-motion: reduce)');
+        expect(optionsCss).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\*,\s*\*::before,\s*\*::after\s*\{[\s\S]*?transition-duration:\s*0\.01ms\s*!important/);
     });
 });

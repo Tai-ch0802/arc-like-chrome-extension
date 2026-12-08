@@ -18,6 +18,62 @@ let tabSortableEpoch = 0;
 let bmSortableEpoch = 0;
 let folderOpenTimer = null;
 let folderExpandedListenerBound = false;
+let reducedMotionQuery = null;
+let reducedMotionListenerBound = false;
+
+const SORTABLE_DEFAULT_ANIMATION_MS = 150;
+
+const prefersReducedMotion = () =>
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    Boolean(window.matchMedia('(prefers-reduced-motion: reduce)')?.matches);
+
+const getSortableAnimationMs = () => (prefersReducedMotion() ? 0 : SORTABLE_DEFAULT_ANIMATION_MS);
+
+function setInstanceAnimation(instance, duration) {
+    if (!instance) return;
+    if (typeof instance.option === 'function') {
+        instance.option('animation', duration);
+    } else if (instance.options && typeof instance.options === 'object') {
+        instance.options.animation = duration;
+    }
+}
+
+function syncAllSortableAnimations() {
+    const duration = getSortableAnimationMs();
+    for (const instance of tabSortableMap.values()) {
+        setInstanceAnimation(instance, duration);
+    }
+    for (const instance of bookmarkSortableMap.values()) {
+        setInstanceAnimation(instance, duration);
+    }
+}
+
+function ensureReducedMotionListener() {
+    if (reducedMotionListenerBound) return;
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mql = window.matchMedia('(prefers-reduced-motion: reduce)');
+    if (!mql) return;
+    reducedMotionQuery = mql;
+    if (typeof mql.addEventListener === 'function') {
+        mql.addEventListener('change', syncAllSortableAnimations);
+        reducedMotionListenerBound = true;
+    } else if (typeof mql.addListener === 'function') {
+        mql.addListener(syncAllSortableAnimations);
+        reducedMotionListenerBound = true;
+    }
+}
+
+function teardownReducedMotionListener() {
+    if (!reducedMotionQuery || !reducedMotionListenerBound) return;
+    if (typeof reducedMotionQuery.removeEventListener === 'function') {
+        reducedMotionQuery.removeEventListener('change', syncAllSortableAnimations);
+    } else if (typeof reducedMotionQuery.removeListener === 'function') {
+        reducedMotionQuery.removeListener(syncAllSortableAnimations);
+    }
+    reducedMotionQuery = null;
+    reducedMotionListenerBound = false;
+}
 
 const TAB_SORTABLE_OPTIONS = {
     group: {
@@ -25,7 +81,7 @@ const TAB_SORTABLE_OPTIONS = {
         pull: true,
         put: true
     },
-    animation: 150,
+    animation: SORTABLE_DEFAULT_ANIMATION_MS,
     scroll: true,
     scrollSensitivity: 50,
     scrollSpeed: 15,
@@ -47,7 +103,7 @@ const BOOKMARK_SORTABLE_OPTIONS = {
         pull: true,
         put: true
     },
-    animation: 150,
+    animation: SORTABLE_DEFAULT_ANIMATION_MS,
     scroll: true,
     scrollSensitivity: 50,
     scrollSpeed: 15,
@@ -69,6 +125,14 @@ const BOOKMARK_SORTABLE_OPTIONS = {
         }
     },
 };
+
+function createTabSortable(container, animationMs) {
+    return new Sortable(container, { ...TAB_SORTABLE_OPTIONS, animation: animationMs });
+}
+
+function createBookmarkSortable(container, animationMs) {
+    return new Sortable(container, { ...BOOKMARK_SORTABLE_OPTIONS, animation: animationMs });
+}
 
 function resolveTabContainer() {
     if (ui.tabListContainer && ui.tabListContainer.isConnected) return ui.tabListContainer;
@@ -113,11 +177,14 @@ function initializeTabSortable(updateTabList) {
         return;
     }
 
+    ensureReducedMotionListener();
+    const animationMs = getSortableAnimationMs();
+
     const epoch = ++tabSortableEpoch;
     let activeCount = 1;
     rootContainer._tabSortableEpoch = epoch;
     if (!tabSortableMap.has(rootContainer)) {
-        tabSortableMap.set(rootContainer, new Sortable(rootContainer, TAB_SORTABLE_OPTIONS));
+        tabSortableMap.set(rootContainer, createTabSortable(rootContainer, animationMs));
     }
 
     // .tab-group-content containers in the main tab list are direct children of #tab-list.
@@ -127,7 +194,7 @@ function initializeTabSortable(updateTabList) {
             child._tabSortableEpoch = epoch;
             activeCount++;
             if (!tabSortableMap.has(child)) {
-                tabSortableMap.set(child, new Sortable(child, TAB_SORTABLE_OPTIONS));
+                tabSortableMap.set(child, createTabSortable(child, animationMs));
             }
         }
     }
@@ -142,16 +209,16 @@ function initializeTabSortable(updateTabList) {
     }
 }
 
-function syncBookmarkContainerTree(container, epoch) {
+function syncBookmarkContainerTree(container, epoch, animationMs) {
     let count = 1;
     container._bmSortableEpoch = epoch;
     if (!bookmarkSortableMap.has(container)) {
-        bookmarkSortableMap.set(container, new Sortable(container, BOOKMARK_SORTABLE_OPTIONS));
+        bookmarkSortableMap.set(container, createBookmarkSortable(container, animationMs));
     }
     // .folder-content is always a direct child of #bookmark-list or a parent .folder-content
     for (let child = container.firstElementChild; child !== null; child = child.nextElementSibling) {
         if (child.classList.contains('folder-content')) {
-            count += syncBookmarkContainerTree(child, epoch);
+            count += syncBookmarkContainerTree(child, epoch, animationMs);
         }
     }
     return count;
@@ -171,8 +238,11 @@ function initializeBookmarkSortable(refreshBookmarks, updateTabList) {
         return;
     }
 
+    ensureReducedMotionListener();
+    const animationMs = getSortableAnimationMs();
+
     const epoch = ++bmSortableEpoch;
-    const activeCount = syncBookmarkContainerTree(rootContainer, epoch);
+    const activeCount = syncBookmarkContainerTree(rootContainer, epoch, animationMs);
 
     if (bookmarkSortableMap.size !== activeCount) {
         for (const [el, instance] of bookmarkSortableMap) {
@@ -214,6 +284,7 @@ function resetSortableInstances() {
     bookmarkSortableMap.clear();
     callbacksRef.updateTabList = null;
     callbacksRef.refreshBookmarks = null;
+    teardownReducedMotionListener();
 }
 
 async function handleDragEnd(evt, updateTabList) {
