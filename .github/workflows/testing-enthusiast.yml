@@ -26,7 +26,7 @@ jobs:
             ## 可用指令
 
             ```bash
-            # happy-path 快驗 (僅 happy_path_*，--bail；CI 實際跑全部 E2E)
+            # happy-path 快驗 (僅 happy_path_*，--bail；CI 實際跑單元測試＋全部 E2E)
             npm run test:ci
 
             # 執行全部 E2E (含 edge cases；不含單元測試)
