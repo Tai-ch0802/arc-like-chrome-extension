@@ -46,7 +46,6 @@ npm run test:ci
 ```bash
 npm test           # 全部 E2E
 npm run test:unit  # 單元測試
-npm run test:full  # 清快取後全跑（懷疑快取汙染時）
 ```
 
 ## 4. Debug

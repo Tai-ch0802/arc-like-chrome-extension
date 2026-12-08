@@ -15,7 +15,7 @@ usecase_tests/
 npm run test:unit   # 單元測試（秒級，開發時優先跑）
 npm test            # E2E 全套（jest --maxWorkers=2）
 npm run test:ci     # CI 快驗：--bail，只跑 happy_path_* 前綴
-npm run test:full   # 清 Jest 快取後全跑
+npm run test:full   # 同 npm test（CI 跑的就是這個）
 npx jest usecase_tests/puppeteer_tests/<file>.test.js   # 單檔（迭代最快）
 ```
 

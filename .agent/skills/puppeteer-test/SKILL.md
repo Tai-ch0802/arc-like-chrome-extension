@@ -14,7 +14,7 @@ description: 本專案 Puppeteer + Jest E2E 測試指南，涵蓋 side panel、s
 ```bash
 npm test          # 跑全部 E2E：jest --maxWorkers=2 usecase_tests/puppeteer_tests/
 npm run test:ci   # CI 快驗：--bail，只跑 happy_path_* 開頭的 E2E
-npm run test:full # 先清快取再跑全部 E2E
+npm run test:full # 同 npm test（CI 跑的就是這個）
 npm run test:unit # 跑單元測試：jest --maxWorkers=2 usecase_tests/unit_tests/
 ```
 
