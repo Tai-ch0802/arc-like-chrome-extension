@@ -47,9 +47,7 @@ jobs:
       timeout-minutes: 5
       env:
         CI: true
-      # --no-cache：runner 跨 job 保留 Jest transform 快取，而 jest.esbuild-transform.cjs 的 cache key 只看
-      # 路徑＋長度＋前 64 字，可能讀到舊的轉譯結果（見 655890c）；test:full 的 --clearCache 要到下一步才跑。
-      run: npm run test:unit -- --no-cache
+      run: npm run test:unit
 
     - name: Run tests
       timeout-minutes: 15
