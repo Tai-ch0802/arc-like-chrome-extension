@@ -27,6 +27,7 @@ import {
     resetArchiveCache,
     getArchiveNodeCacheSize,
 } from '../../modules/ui/archiveRenderer.js';
+import { initSettingsBridge } from '../../modules/ui/settingsBridge.js';
 
 let localStore;
 let localSetCalls;
@@ -389,10 +390,10 @@ describe('bookmarkRenderer keyed node pool, lazy folders & stale pruning', () =>
 
         // Lazy rendering check: collapsed subfolder '200' did NOT build DOM for '201'/'202'
         expect(container.querySelector('.bookmark-item[data-bookmark-id="201"]')).toBeNull();
-        // Subtle folder count tooltip is present without polluting .bookmark-title.textContent
+        // Folder title preserves exact node.title while exposing count on dataset.childCount
         expect(subFolderFirst.querySelector('.bookmark-title').textContent).toBe('Collapsed Subfolder');
         expect(subFolderFirst.dataset.childCount).toBe('2');
-        expect(subFolderFirst.title).toBe('Collapsed Subfolder (2)');
+        expect(subFolderFirst.title).toBe('Collapsed Subfolder');
 
         // Focus beta item before in-place refresh
         betaFirst.focus();
@@ -530,7 +531,7 @@ describe('bookmarkRenderer keyed node pool, lazy folders & stale pruning', () =>
 });
 
 describe('readingListRenderer & archiveRenderer keyed incremental rendering', () => {
-    test('readingListRenderer reuses DOM nodes by URL, patches changes in place, prunes removed URLs, and dispatches sectionContentRerendered', () => {
+    test('readingListRenderer reuses DOM nodes by URL, patches changes in place, prunes removed URLs, and dispatches sectionContentRerendered', async () => {
         const container = document.createElement('div');
         container.id = 'reading-list';
         document.body.appendChild(container);
@@ -544,7 +545,7 @@ describe('readingListRenderer & archiveRenderer keyed incremental rendering', ()
                 { url: 'https://a.example.com', title: 'Article A', hasBeenRead: false, creationTime: 2000 },
                 { url: 'https://b.example.com', title: 'Article B', hasBeenRead: false, creationTime: 1000 },
             ];
-            renderReadingList(entries1, container, () => {});
+            await renderReadingList(entries1, container, () => {});
 
             const nodeA = container.querySelector('.reading-list-item[data-url="https://a.example.com"]');
             const nodeB = container.querySelector('.reading-list-item[data-url="https://b.example.com"]');
@@ -561,7 +562,7 @@ describe('readingListRenderer & archiveRenderer keyed incremental rendering', ()
                 { url: 'https://a.example.com', title: 'Article A Updated', hasBeenRead: true, creationTime: 2000 },
                 { url: 'https://b.example.com', title: 'Article B', hasBeenRead: false, creationTime: 1000 },
             ];
-            renderReadingList(entries2, container, () => {});
+            await renderReadingList(entries2, container, () => {});
 
             const nodeAAfter = container.querySelector('.reading-list-item[data-url="https://a.example.com"]');
             const nodeBAfter = container.querySelector('.reading-list-item[data-url="https://b.example.com"]');
@@ -573,7 +574,7 @@ describe('readingListRenderer & archiveRenderer keyed incremental rendering', ()
             expect(document.activeElement).toBe(nodeB);
 
             // Remove Article A -> cache prunes stale URL
-            renderReadingList([entries2[1]], container, () => {});
+            await renderReadingList([entries2[1]], container, () => {});
             expect(getReadingListNodeCacheSize()).toBe(1);
             expect(container.children).toHaveLength(1);
         } finally {
@@ -646,7 +647,7 @@ describe('readingListRenderer & archiveRenderer keyed incremental rendering', ()
         }
     });
 
-    test('high-volume 1,200-bookmark keyed refresh + 5,000 O(1) stateManager lookups execute rapidly', async () => {
+    test('high-volume 1,200-bookmark keyed refresh performs zero DOM allocations or storage writes on warm passes with exact O(1) lookups', async () => {
         const container = document.createElement('div');
         container.id = 'bookmark-list';
         document.body.appendChild(container);
@@ -681,25 +682,51 @@ describe('readingListRenderer & archiveRenderer keyed incremental rendering', ()
         renderBookmarks(rootNodes, container, '1', () => {});
         const sampleEl = container.querySelector('.bookmark-item[data-bookmark-id="bm_7_40"]');
         expect(sampleEl).not.toBeNull();
+        expect(getBookmarkNodeCacheSize()).toBe(1216); // 1 root + 15 folders + 1,200 bookmarks
 
-        // Warm re-renders (5x) + 5,000 O(1) lookups
-        const t0 = performance.now();
-        for (let r = 0; r < 5; r++) {
-            renderBookmarks(rootNodes, container, '1', () => {});
-        }
-        for (let q = 0; q < 5000; q++) {
-            state.getTabIdForBookmark(`bm_${q % 15}_${q % 80}`);
-            state.getBookmarkIdsForTab(1000 + (q % 60));
-            state.hasBookmarkForUrl(`https://site-${q % 15}.example.com/item/${q % 80}`);
-        }
-        const elapsedMs = performance.now() - t0;
+        // Reset storage write counter and spy on DOM node creation / child list mutations
+        localSetCalls = [];
+        const createElSpy = jest.spyOn(document, 'createElement');
+        const cloneSpy = jest.spyOn(Node.prototype, 'cloneNode');
+        let childListMutations = 0;
+        const observer = new MutationObserver((records) => {
+            for (const r of records) {
+                if (r.type === 'childList') childListMutations += r.addedNodes.length + r.removedNodes.length;
+            }
+        });
+        observer.observe(container, { childList: true, subtree: true });
 
-        expect(container.querySelector('.bookmark-item[data-bookmark-id="bm_7_40"]')).toBe(sampleEl);
-        // 5 full 1,200-node keyed reconciliations + 15,000 O(1) lookups should take only a few ms (<250ms even on slow CI VMs)
-        expect(elapsedMs).toBeLessThan(250);
+        try {
+            // 5 warm re-renders + duplicate/no-op state ops must produce ZERO DOM allocations, ZERO childList churn, and ZERO storage writes
+            for (let r = 0; r < 5; r++) {
+                renderBookmarks(rootNodes, container, '1', () => {});
+            }
+            expect(await state.addLinkedTab('bm_0_0', 1000)).toBe(false);
+            expect(await state.removeLinkedTabByTabId(999999)).toBe(false);
+            expect(state.setFolderOpen('f_0', true)).toBe(false);
+
+            for (let q = 0; q < 500; q++) {
+                const f = q % 15;
+                const b = q % 80;
+                expect(state.hasBookmarkForUrl(`https://site-${f}.example.com/item/${b}`)).toBe(true);
+            }
+            expect(state.getTabIdForBookmark('bm_2_2')).toBe(1002);
+            expect(state.getBookmarkIdsForTab(1002)).toEqual(['bm_2_2']);
+            expect(state.hasBookmarkForUrl('https://site-14.example.com/item/999')).toBe(false);
+
+            expect(createElSpy).not.toHaveBeenCalled();
+            expect(cloneSpy).not.toHaveBeenCalled();
+            expect(childListMutations).toBe(0);
+            expect(localSetCalls).toHaveLength(0);
+            expect(container.querySelector('.bookmark-item[data-bookmark-id="bm_7_40"]')).toBe(sampleEl);
+        } finally {
+            observer.disconnect();
+            createElSpy.mockRestore();
+            cloneSpy.mockRestore();
+        }
     });
 
-    test('PR #270 #4a: readingListRenderer reacts to external storage.onChanged for readingListSortOrder and syncs select + order', async () => {
+    test('PR #270 #4a: readingListRenderer reacts to readingListSortOrderChanged via settingsBridge and ignores legacy storage.sync', async () => {
         document.body.innerHTML = `
             <select id="reading-list-sort">
                 <option value="date-newest">Newest</option>
@@ -709,6 +736,7 @@ describe('readingListRenderer & archiveRenderer keyed incremental rendering', ()
             <div id="reading-list"></div>
         `;
         localStore.prefsMigratedFromSync = true;
+        initSettingsBridge();
         const sortSelect = document.getElementById('reading-list-sort');
         const container = document.getElementById('reading-list');
 
@@ -718,9 +746,7 @@ describe('readingListRenderer & archiveRenderer keyed incremental rendering', ()
             { url: 'https://b.example.com', title: 'Bravo', hasBeenRead: false, creationTime: 1000 },
         ];
 
-        renderReadingList(entries, container, () => {});
-        await Promise.resolve();
-        await Promise.resolve();
+        await renderReadingList(entries, container, () => {});
 
         const readTitles = () => [...container.querySelectorAll('.reading-list-title')].map((el) => el.textContent);
         const zuluNode = container.querySelector('.reading-list-item[data-url="https://z.example.com"]');
@@ -729,7 +755,18 @@ describe('readingListRenderer & archiveRenderer keyed incremental rendering', ()
         expect(sortSelect.value).toBe('date-newest');
         expect(readTitles()).toEqual(['Zulu', 'Alpha', 'Bravo']);
 
-        // External storage.onChanged (e.g. Drive sync or another window updating pref_readingListSortOrder -> 'title')
+        // Legacy storage.sync write from an un-upgraded device MUST be ignored (ISSUE-257 / BASE-014 §3.4)
+        emitStorageChanged({
+            readingListSortOrder: {
+                oldValue: undefined,
+                newValue: 'title',
+            },
+        }, 'sync');
+        await Promise.resolve();
+        expect(sortSelect.value).toBe('date-newest');
+        expect(readTitles()).toEqual(['Zulu', 'Alpha', 'Bravo']);
+
+        // External storage.onChanged in local area -> settingsBridge dispatches readingListSortOrderChanged
         localStore.pref_readingListSortOrder = { v: 'title', t: 100 };
         emitStorageChanged({
             pref_readingListSortOrder: {
@@ -737,6 +774,7 @@ describe('readingListRenderer & archiveRenderer keyed incremental rendering', ()
                 newValue: { v: 'title', t: 100 },
             },
         }, 'local');
+        await Promise.resolve();
 
         expect(sortSelect.value).toBe('title');
         expect(readTitles()).toEqual(['Alpha', 'Bravo', 'Zulu']);
@@ -751,17 +789,18 @@ describe('readingListRenderer & archiveRenderer keyed incremental rendering', ()
                 newValue: { v: 'date-oldest', t: 200 },
             },
         }, 'local');
+        await Promise.resolve();
 
         expect(sortSelect.value).toBe('date-oldest');
         expect(readTitles()).toEqual(['Bravo', 'Alpha', 'Zulu']);
 
-        // Subsequent renderReadingList preserves 'date-oldest' without reverting select
+        // Subsequent warm renderReadingList executes synchronously and preserves 'date-oldest'
         renderReadingList(entries, container, () => {});
         expect(sortSelect.value).toBe('date-oldest');
         expect(readTitles()).toEqual(['Bravo', 'Alpha', 'Zulu']);
     });
 
-    test('PR #270 #4b: user changing #reading-list-sort while initial getStorage is in flight is never clobbered by stale hydration', async () => {
+    test('PR #270 #4b: user changing #reading-list-sort while initial getStorage is in flight renders immediately and is never clobbered by stale hydration', async () => {
         document.body.innerHTML = `
             <select id="reading-list-sort">
                 <option value="date-newest">Newest</option>
@@ -782,7 +821,7 @@ describe('readingListRenderer & archiveRenderer keyed incremental rendering', ()
             { url: 'https://b.example.com', title: 'Bravo', hasBeenRead: false, creationTime: 1000 },
         ];
 
-        renderReadingList(entries, container, () => {});
+        const initialRenderPromise = renderReadingList(entries, container, () => {});
         // Allow ensurePrefsMigrated() check to reach the intercepted pref_readingListSortOrder get
         await Promise.resolve();
         await Promise.resolve();
@@ -791,9 +830,10 @@ describe('readingListRenderer & archiveRenderer keyed incremental rendering', ()
         delayedSortPrefResolver = null;
 
         const readTitles = () => [...container.querySelectorAll('.reading-list-title')].map((el) => el.textContent);
-        expect(readTitles()).toEqual(['Zulu', 'Alpha', 'Bravo']);
+        // No initial flash before hydration settles!
+        expect(readTitles()).toEqual([]);
 
-        // User changes sort order to 'title' BEFORE initial storage read finishes
+        // User changes sort order to 'title' BEFORE initial storage read finishes -> paints immediately
         sortSelect.value = 'title';
         sortSelect.dispatchEvent(new Event('change', { bubbles: true }));
         await Promise.resolve();
@@ -806,8 +846,7 @@ describe('readingListRenderer & archiveRenderer keyed incremental rendering', ()
         resolveStaleInitialRead({
             pref_readingListSortOrder: { v: 'date-oldest', t: 1 },
         });
-        await Promise.resolve();
-        await Promise.resolve();
+        await initialRenderPromise;
 
         expect(sortSelect.value).toBe('title');
         expect(readTitles()).toEqual(['Alpha', 'Bravo', 'Zulu']);

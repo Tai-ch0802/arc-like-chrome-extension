@@ -58,6 +58,9 @@ let resolvedMyWindowId = null;
 let resolvedMyWindowIncognito = false;
 let hasRenderedOtherWindowsOnce = false;
 let myWindowIdPromise = null;
+let tabActivationSeq = 0;
+let lastFastActivatedTabId = null;
+let lastFastActivatedWindowId = null;
 function getMyWindowId() {
     if (!myWindowIdPromise) {
         myWindowIdPromise = api.getCurrentWindow()
@@ -139,9 +142,20 @@ async function handleAddToGroupClick(tabId) {
 
 async function performTabListUpdate({ includeOtherWindows = true } = {}) {
     try {
+        const activationSeqAtStart = tabActivationSeq;
         const fetchOtherWindows = includeOtherWindows
             || !hasRenderedOtherWindowsOnce
             || resolvedMyWindowId === null;
+
+        const reapplyFastActivationIfStale = () => {
+            if (
+                tabActivationSeq !== activationSeqAtStart
+                && lastFastActivatedTabId !== null
+                && (lastFastActivatedWindowId === null || lastFastActivatedWindowId === resolvedMyWindowId)
+            ) {
+                ui.applyActiveTabFast(lastFastActivatedTabId);
+            }
+        };
 
         if (fetchOtherWindows) {
             if (resolvedMyWindowId === null) {
@@ -156,6 +170,7 @@ async function performTabListUpdate({ includeOtherWindows = true } = {}) {
                 resolvedMyWindowIncognito = Boolean(currentWindow.incognito);
                 hasRenderedOtherWindowsOnce = true;
                 ui.renderTabsAndGroups(tabs, groups, { onAddToGroupClick: handleAddToGroupClick });
+                reapplyFastActivationIfStale();
                 ui.renderOtherWindowsSection(allWindows, resolvedMyWindowId, allGroups, {
                     currentWindowIncognito: resolvedMyWindowIncognito,
                 });
@@ -168,6 +183,7 @@ async function performTabListUpdate({ includeOtherWindows = true } = {}) {
                 ]);
                 hasRenderedOtherWindowsOnce = true;
                 ui.renderTabsAndGroups(tabs, groups, { onAddToGroupClick: handleAddToGroupClick });
+                reapplyFastActivationIfStale();
                 ui.renderOtherWindowsSection(allWindows, resolvedMyWindowId, allGroups, {
                     currentWindowIncognito: resolvedMyWindowIncognito,
                 });
@@ -178,6 +194,7 @@ async function performTabListUpdate({ includeOtherWindows = true } = {}) {
                 api.getTabsInCurrentWindow(),
             ]);
             ui.renderTabsAndGroups(tabs, groups, { onAddToGroupClick: handleAddToGroupClick });
+            reapplyFastActivationIfStale();
         }
 
         // 觸發搜尋以套用當前的過濾狀態
@@ -200,16 +217,17 @@ let bookmarkCacheSyncInFlight = null;
 let bookmarkCacheSyncQueued = false;
 
 async function performBookmarkRefresh() {
-    const tree = await api.getBookmarkTree();
-    if (tree[0] && tree[0].children) {
-        // Note: bookmarkRenderer reconciles container children in place (reconcileDOM /
-        // keyed cache), so clearing innerHTML here is avoided to keep live DOM nodes,
-        // scroll position, focus, and Sortable container bindings intact.
-        ui.renderBookmarks(tree[0].children, ui.bookmarkListContainer, '1', refreshBookmarks);
-        // 觸發搜尋以套用當前的過濾狀態
-        await search.handleSearch();
-        dragDrop.initializeBookmarkSortable(refreshBookmarks, updateTabList);
+    const tree = await state.fetchBookmarkTree();
+    if (!tree || !tree[0] || !tree[0].children) {
+        throw new Error('Bookmark tree unavailable');
     }
+    // Note: bookmarkRenderer reconciles container children in place (reconcileChildrenFast +
+    // keyed node cache), so clearing innerHTML here is avoided to keep live DOM nodes,
+    // scroll position, focus, and Sortable container bindings intact.
+    ui.renderBookmarks(tree[0].children, ui.bookmarkListContainer, '1', refreshBookmarks);
+    // 觸發搜尋以套用當前的過濾狀態
+    await search.handleSearch();
+    dragDrop.initializeBookmarkSortable(refreshBookmarks, updateTabList);
 }
 
 function refreshBookmarks() {
@@ -221,7 +239,11 @@ function refreshBookmarks() {
         try {
             do {
                 bookmarkRefreshQueued = false;
-                await performBookmarkRefresh();
+                try {
+                    await performBookmarkRefresh();
+                } catch (err) {
+                    console.error('[bookmarks] refresh failed:', err);
+                }
             } while (bookmarkRefreshQueued);
         } finally {
             bookmarkRefreshInFlight = null;
@@ -239,8 +261,12 @@ function syncAndRefreshBookmarks() {
         try {
             do {
                 bookmarkCacheSyncQueued = false;
-                await state.buildBookmarkCache();
-                await refreshBookmarks();
+                try {
+                    await state.buildBookmarkCache({ persistInBackground: true, throwOnError: true });
+                    await refreshBookmarks();
+                } catch (err) {
+                    console.error('[bookmarks] refresh failed:', err);
+                }
             } while (bookmarkCacheSyncQueued);
         } finally {
             bookmarkCacheSyncInFlight = null;
@@ -253,7 +279,7 @@ async function refreshReadingList() {
     const entries = await readingListManager.getAllEntries();
     const container = document.getElementById('reading-list');
     if (container) {
-        readingListRenderer.renderReadingList(entries, container, refreshReadingList);
+        await readingListRenderer.renderReadingList(entries, container, refreshReadingList);
     }
 }
 
@@ -462,13 +488,9 @@ async function initialize() {
         onWindowNamesChanged: updateTabList,
     });
 
-    // Listen for refresh request from settings or filtered bookmark actions
+    // Listen for refresh request from settings or filtered bookmark actions (e.g. tag edits)
     document.addEventListener('refreshBookmarksRequired', () => {
-        if (ui.searchBox && ui.searchBox.value.trim().length > 0) {
-            syncAndRefreshBookmarks();
-        } else {
-            refreshBookmarks();
-        }
+        refreshBookmarks();
     });
 
     // Listen for folder expansion to reinitialize Sortable for dynamically rendered content
@@ -502,10 +524,18 @@ function addEventListeners() {
 
     chrome.tabs.onActivated.addListener((activeInfo) => {
         if (activeInfo && isMyWindow(activeInfo.windowId)) {
-            // Instant O(1) synchronous visual feedback before async Chrome IPC settles
+            tabActivationSeq++;
+            lastFastActivatedTabId = activeInfo.tabId;
+            lastFastActivatedWindowId = activeInfo.windowId;
+            // Instant synchronous visual feedback before async Chrome IPC settles
             ui.applyActiveTabFast(activeInfo.tabId);
             updateTabList({ includeOtherWindows: false });
         } else if (resolvedMyWindowId === null) {
+            if (activeInfo && typeof activeInfo.tabId === 'number') {
+                tabActivationSeq++;
+                lastFastActivatedTabId = activeInfo.tabId;
+                lastFastActivatedWindowId = typeof activeInfo.windowId === 'number' ? activeInfo.windowId : null;
+            }
             updateTabList({ includeOtherWindows: true });
         } else if (activeInfo && typeof activeInfo.tabId === 'number') {
             // Other-window activation does not change Other Windows DOM; keep cached metadata coherent
@@ -530,6 +560,9 @@ function addEventListeners() {
 
     // onRemoved can fire rapidly when closing multiple tabs; frame coalescing batches bursts cleanly
     chrome.tabs.onRemoved.addListener(async (tabId, removeInfo) => {
+        if (tabId === lastFastActivatedTabId) {
+            lastFastActivatedTabId = null;
+        }
         search.notifyTabRemoved(tabId);
         hoverSummarize.removeFromCache(tabId); // Clean up hover summarize cache
         const inMyWindow = Boolean(

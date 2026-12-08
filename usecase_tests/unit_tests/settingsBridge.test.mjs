@@ -78,6 +78,10 @@ describe('resolveSettingChangeActions', () => {
     expect(resolveSettingChangeActions({ pref_sectionOrder: { newValue: { v: order, t: 1 } } }, 'local'))
       .toContainEqual({ type: 'dispatch', event: 'sectionOrderChanged', detail: { order } });
   });
+  it('local pref_readingListSortOrder → dispatch readingListSortOrderChanged action', () => {
+    expect(resolveSettingChangeActions({ pref_readingListSortOrder: { newValue: { v: 'title', t: 10 } } }, 'local'))
+      .toContainEqual({ type: 'dispatch', event: 'readingListSortOrderChanged', detail: { sortOrder: 'title' } });
+  });
 });
 
 // ISSUE-257: per-device capability flags live in storage.local; the sidepanel
@@ -101,6 +105,10 @@ describe('legacy storage.sync prefs are ignored (ISSUE-257 WP3)', () => {
   it('a sync theme write from an old device produces no action', () => {
     expect(resolveSettingChangeActions({ theme: { newValue: 'google' } }, 'sync')).toEqual([]);
   });
+  it('a sync or unprefixed local readingListSortOrder write produces no action', () => {
+    expect(resolveSettingChangeActions({ readingListSortOrder: { newValue: 'title' } }, 'sync')).toEqual([]);
+    expect(resolveSettingChangeActions({ readingListSortOrder: { newValue: 'title' } }, 'local')).toEqual([]);
+  });
   it('a removed pref record maps to newValue undefined (no crash)', () => {
     expect(resolveSettingChangeActions({ pref_theme: { oldValue: { v: 'x', t: 1 } } }, 'local'))
       .toContainEqual({ type: 'applyTheme', value: undefined });
@@ -111,6 +119,11 @@ describe('legacy storage.sync prefs are ignored (ISSUE-257 WP3)', () => {
 describe('pref records rewritten with only a newer t (Drive pull) produce no actions', () => {
   it('pref_uiLanguage same value, different t → no reload', () => {
     expect(resolveSettingChangeActions({ pref_uiLanguage: { oldValue: { v: 'ja', t: 1 }, newValue: { v: 'ja', t: 9 } } }, 'local')).toEqual([]);
+  });
+  it('pref_readingListSortOrder same value, different t → no dispatch', () => {
+    expect(resolveSettingChangeActions({
+      pref_readingListSortOrder: { oldValue: { v: 'title', t: 1 }, newValue: { v: 'title', t: 9 } },
+    }, 'local')).toEqual([]);
   });
   it('pref_customTheme same value with different key order → no action', () => {
     expect(resolveSettingChangeActions({ pref_customTheme: { oldValue: { v: { a: 1, b: 2 }, t: 1 }, newValue: { v: { b: 2, a: 1 }, t: 2 } } }, 'local')).toEqual([]);

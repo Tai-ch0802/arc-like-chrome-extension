@@ -385,7 +385,8 @@ export function findHighlightIntervals(text, matcher) {
     if (!regexList || regexList.length === 0) return null;
 
     // Fast path for single RegExp (single keyword or non-overlapping combined alternation):
-    // matches are already sorted and non-overlapping.
+    // matches are already sorted; merge adjacent/touching intervals so e.g. 'o' in 'oo'
+    // produces a single `<mark>oo</mark>` matching the multi-regex path.
     if (regexList.length === 1) {
         const rx = ensureGlobalRegex(regexList[0]);
         rx.lastIndex = 0;
@@ -393,6 +394,7 @@ export function findHighlightIntervals(text, matcher) {
         if (match === null) return null;
 
         const intervals = [];
+        let lastInterval = null;
         while (match !== null) {
             const start = match.index;
             const matchLen = match[0].length;
@@ -401,7 +403,15 @@ export function findHighlightIntervals(text, matcher) {
                 match = rx.exec(text);
                 continue;
             }
-            intervals.push({ start, end: start + matchLen });
+            const end = start + matchLen;
+            if (lastInterval !== null && start <= lastInterval.end) {
+                if (end > lastInterval.end) {
+                    lastInterval.end = end;
+                }
+            } else {
+                lastInterval = { start, end };
+                intervals.push(lastInterval);
+            }
             match = rx.exec(text);
         }
         return intervals.length > 0 ? intervals : null;
