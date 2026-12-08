@@ -1,7 +1,7 @@
 /* --- Design Token 系統 (Opinionated Design) --- */
 :root {
-    /* Animation — snappy compositor-only baseline (140ms cubic-bezier(0.2, 0, 0, 1)) */
-    --arc-anim-duration-fast: 140ms;
+    /* Animation — snappy non-reflow baseline (120ms cubic-bezier(0.2, 0, 0, 1)) */
+    --arc-anim-duration-fast: 120ms;
     --arc-anim-duration-normal: 220ms;
     --arc-anim-duration-slow: 360ms;
     --arc-anim-easing-snappy: cubic-bezier(0.2, 0, 0, 1);
@@ -2844,8 +2844,6 @@ mark.url-match {
     padding: var(--list-row-py) 8px;
     cursor: pointer;
     contain: layout style;
-    content-visibility: auto;
-    contain-intrinsic-size: auto 34px;
     transition: background-color var(--arc-motion-short) var(--arc-easing-standard),
         opacity var(--arc-motion-short) var(--arc-easing-standard);
     border-left: 3px solid transparent;
@@ -3539,12 +3537,12 @@ mark.url-match {
 
 /* --- Accessibility: Reduced Motion --- */
 @media (prefers-reduced-motion: reduce) {
-    html,
-    body,
-    #content-container,
-    #newswire-list,
-    .newswire-list,
-    .cmd-palette-results {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
         scroll-behavior: auto !important;
     }
 
@@ -4146,8 +4144,6 @@ mark.url-match {
     padding: 6px 4px;
     border-bottom: 1px solid var(--border-color);
     contain: layout style;
-    content-visibility: auto;
-    contain-intrinsic-size: auto 34px;
 }
 
 .bm-tools__tag-chip {
@@ -4451,8 +4447,6 @@ mark.url-match {
     font-size: 12px;
     color: var(--text-color-primary);
     contain: layout style;
-    content-visibility: auto;
-    contain-intrinsic-size: auto 34px;
     transition: background-color var(--arc-motion-short) var(--arc-easing-standard),
         opacity var(--arc-motion-short) var(--arc-easing-standard);
 }
@@ -4626,8 +4620,6 @@ mark.url-match {
     cursor: pointer;
     min-width: 0;
     contain: layout style;
-    content-visibility: auto;
-    contain-intrinsic-size: auto 34px;
     transition: background-color var(--arc-motion-short) var(--arc-easing-standard);
 }
 .archive-item:hover { background: var(--element-bg-hover-color); }
