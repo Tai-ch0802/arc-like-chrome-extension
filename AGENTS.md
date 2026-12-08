@@ -16,7 +16,7 @@ make
 # 建置發布版 (esbuild bundle+minify，產生 arc-sidebar-vX.X.X.zip)
 make release
 
-# 測試（E2E 全套 / CI 快驗 / 單元測試）
+# 測試（E2E 全套 / happy-path 快驗 / 單元測試）
 npm test
 npm run test:ci
 npm run test:unit
@@ -155,7 +155,7 @@ graph LR
 | `modules/sync/` | Google Drive 同步：syncProvider 介面、driveAuth（OAuth）、googleDriveProvider、syncLogic（純函式決策核心）、syncEngine（DI 編排） |
 | `modules/utils/` | 純函式工具：colorUtils（WCAG 對比度）、imageUtils（WebP）、textUtils（escapeHtml）、searchUtils、domUtils、functionUtils、iconUtils、pageContentExtractor |
 | `usecase_tests/unit_tests/` | .mjs 單元測試（jsdom + esbuild transform） |
-| `usecase_tests/puppeteer_tests/` | E2E；`setup.js` 共用 helper；`happy_path_*` 前綴 = CI 必跑 |
+| `usecase_tests/puppeteer_tests/` | E2E；`setup.js` 共用 helper；`happy_path_*` 前綴 = 核心動線 |
 | `web/` | 官方靜態網站（含 changelog、14 語 locales） |
 
 ---
