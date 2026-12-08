@@ -26,10 +26,10 @@ jobs:
             ## 可用指令
 
             ```bash
-            # 執行 CI 測試 (僅 happy-path)
+            # happy-path 快驗 (僅 happy_path_*，--bail；CI 實際跑單元測試＋全部 E2E)
             npm run test:ci
 
-            # 執行所有測試 (包含 edge cases)
+            # 執行全部 E2E (含 edge cases；不含單元測試)
             npm test
 
             # 執行特定測試檔案
@@ -45,12 +45,12 @@ jobs:
 
             ### ⚠️ 檔案命名規則 (Critical)
 
-            測試檔案依照 CI 重要性分為兩類：
+            測試檔案依照用途分為兩類：
 
             | 類型 | 前綴 | CI 行為 | 說明 |
             |------|------|---------|------|
-            | Happy-Path | `happy_path_*.test.js` | ✅ CI 必跑 | 核心功能測試，`npm run test:ci` 會執行 |
-            | Edge Case / Optional | `*.test.js` (無前綴) | ❌ CI 不跑 | 本地通過即可，不影響 CI |
+            | Happy-Path | `happy_path_*.test.js` | ✅ CI 會跑 | 核心功能測試，`npm run test:ci` 快驗只跑這類 |
+            | Edge Case | `*.test.js` (無前綴) | ✅ CI 也會跑 | `npm run test:ci` 不跑，但 CI（`npm run test:full`）會跑，失敗一樣會讓 CI 變紅 |
 
             **新增 happy-path 測試時，檔名必須以 `happy_path_` 為前綴！**
             **新增 edge case 測試時，不要使用 `happy_path_` 前綴。**

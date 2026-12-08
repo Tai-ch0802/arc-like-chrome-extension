@@ -14,17 +14,17 @@ usecase_tests/
 ```bash
 npm run test:unit   # 單元測試（秒級，開發時優先跑）
 npm test            # E2E 全套（jest --maxWorkers=2）
-npm run test:ci     # CI 快驗：--bail，只跑 happy_path_* 前綴
-npm run test:full   # 清 Jest 快取後全跑
+npm run test:ci     # happy-path 快驗：--bail，只跑 happy_path_* 前綴（本地用；CI 跑的是 test:unit＋test:full）
+npm run test:full   # E2E 全套（CI 會跑；不含單元測試）
 npx jest usecase_tests/puppeteer_tests/<file>.test.js   # 單檔（迭代最快）
 ```
 
 ## E2E 命名規則（重要）
 
-| 前綴 | CI 行為 | 用途 |
+| 前綴 | 誰會跑 | 用途 |
 |---|---|---|
-| `happy_path_*.test.js` | ✅ `npm run test:ci` 必跑 | 核心動線 |
-| 無前綴 `*.test.js` | ❌ CI 不跑 | edge case / 效能 benchmark，本地通過即可 |
+| `happy_path_*.test.js` | CI ＋ `npm run test:ci` 快驗 | 核心動線 |
+| 無前綴 `*.test.js` | CI（`test:ci` 不跑） | edge case／效能 benchmark（`perf_*`）；失敗一樣會讓 CI 變紅，必須穩定通過 |
 
 ## 撰寫 E2E 的鐵則
 
@@ -44,4 +44,11 @@ npx jest usecase_tests/puppeteer_tests/<file>.test.js   # 單檔（迭代最快�
 
 ## CI
 
-`.github/workflows/ci.yml`：push/PR 到 `main` 時在 self-hosted runner 跑 `npm run test:full`（timeout 20 分）。另有每日排程的 Testing Enthusiast agent（`.github/workflows/testing-enthusiast.yml`）自動補測試覆蓋，日誌在 `.jules/tester.md`。
+`.github/workflows/ci.yml` 依 PR 來源分成兩個 job：
+
+| 觸發來源 | Job / Runner | 跑什麼 |
+|---|---|---|
+| push 到 `main`、本 repo 分支開的 PR、手動觸發 | `test` / self-hosted | 先跑 `npm run test:unit`，再以 `npm run test:full` 跑**全部 E2E**（job timeout 20 分） |
+| 外部 fork 開的 PR | `test-fork` / GitHub-hosted | 只跑 `npm run test:unit`（安全考量，不在 self-hosted 執行外部程式碼） |
+
+另有每日排程的 Testing Enthusiast agent（`.github/workflows/testing-enthusiast.yml`）自動補測試覆蓋，日誌在 `.jules/tester.md`。

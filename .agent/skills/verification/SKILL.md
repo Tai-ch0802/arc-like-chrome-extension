@@ -1,6 +1,6 @@
 ---
 name: verification
-description: 交付前驗證紀律：依變更類型選擇最小充分驗證組合（unit / 目標 E2E / happy-path CI / make build）、Makefile 打包檢查、i18n 連動、GEMINI.md key_files 同步、誠實回報。當使用者提到「驗證、收尾、完成了嗎、可以交付嗎、送 PR 前、檢查一下」或任何實作即將收尾時觸發。
+description: 交付前驗證紀律：依變更類型選擇最小充分驗證組合（unit / 目標 E2E / happy-path 快驗 / make build）、Makefile 打包檢查、i18n 連動、GEMINI.md key_files 同步、誠實回報。當使用者提到「驗證、收尾、完成了嗎、可以交付嗎、送 PR 前、檢查一下」或任何實作即將收尾時觸發。
 ---
 
 # Verification Skill — 完成的定義
@@ -28,7 +28,7 @@ description: 交付前驗證紀律：依變更類型選擇最小充分驗證組�
 # 常用指令
 npm run test:unit                                          # 單元測試（秒級）
 npx jest usecase_tests/puppeteer_tests/<related>.test.js   # 目標 E2E
-npm run test:ci                                            # happy-path 全套（CI 等價）
+npm run test:ci                                            # happy-path 全套（快驗；CI 跑的是單元測試＋全部 E2E）
 make && make release                                       # 兩種 build 都要能過
 ```
 
