@@ -16,6 +16,7 @@ import {
     compileSearchQueryPlan,
     bookmarkMatchesTags,
 } from './utils/searchUtils.js';
+import { createHighlightPool, renderPooledHighlight } from './utils/domUtils.js';
 import { createSearchExemptionTracker } from './utils/searchHistory.js';
 import { selectPinWorkingSetTabs } from './window/pinnedWindowLogic.js';
 import * as tagManager from './bookmark/tagManager.js';
@@ -69,9 +70,6 @@ let hasActiveDomFilter = false;
 
 /** Whether the bookmark tree is currently showing a filtered view. */
 let isFiltering = false;
-
-/** Whether `setSearchLoading(true)` was triggered and awaits reset via `searchResultUpdated`. */
-let hasPendingLoadingUI = false;
 
 /** Monotonic generation counter guarding against stale async `getBookmarkTree()` resolutions. */
 let bookmarkSearchGeneration = 0;
@@ -186,9 +184,8 @@ function getTabRowMeta(item, tab, resolveOtherWindow = false) {
             titleEl,
             titleWrapper,
             domainEl: null,
-            titlePool: { marks: [], texts: [], mountedCount: 0 },
-            domainPool: { marks: [], texts: [], mountedCount: 0 },
-            isHidden: item.classList.contains('hidden'),
+            titlePool: createHighlightPool(),
+            domainPool: createHighlightPool(),
             lastHighlightKey: '',
             lastDomainHighlightKey: '',
             appliedUrlMatch: false,
@@ -198,7 +195,8 @@ function getTabRowMeta(item, tab, resolveOtherWindow = false) {
             rawGroupIdAttr: undefined,
             parsedGroupId: undefined,
             parsedDomGroupId: undefined,
-            lastParentEl: null,
+            cachedParentEl: null,
+            cachedGrandParentEl: null,
             resolvedWindowId: undefined,
         };
         rowMetaCache.set(item, meta);
@@ -255,9 +253,17 @@ function getTabRowMeta(item, tab, resolveOtherWindow = false) {
             }
         }
         const parentEl = item.parentElement;
-        if (meta.lastParentEl !== parentEl) {
-            meta.lastParentEl = parentEl;
-            const winStr = item.closest('.folder-content')?.previousElementSibling?.getAttribute('data-window-id');
+        const grandParentEl = parentEl ? parentEl.parentElement : null;
+        if (meta.cachedParentEl !== parentEl || meta.cachedGrandParentEl !== grandParentEl) {
+            meta.cachedParentEl = parentEl;
+            meta.cachedGrandParentEl = grandParentEl;
+            const folderContent = (parentEl && parentEl.classList.contains('folder-content'))
+                ? parentEl
+                : (grandParentEl && grandParentEl.classList.contains('folder-content'))
+                    ? grandParentEl
+                    : item.closest('.folder-content');
+            const winStr = folderContent?.previousElementSibling?.getAttribute('data-window-id')
+                || folderContent?.getAttribute('data-window-id');
             const parsedWin = winStr ? parseInt(winStr, 10) : NaN;
             meta.resolvedWindowId = Number.isNaN(parsedWin) ? undefined : parsedWin;
         }
@@ -373,9 +379,8 @@ function getListRowMeta(item, titleSelector, contentSelector) {
             titleEl,
             contentEl,
             domainEl: null,
-            titlePool: { marks: [], texts: [], mountedCount: 0 },
-            domainPool: { marks: [], texts: [], mountedCount: 0 },
-            isHidden: item.classList.contains('hidden'),
+            titlePool: createHighlightPool(),
+            domainPool: createHighlightPool(),
             lastHighlightKey: '',
             lastDomainHighlightKey: '',
         };
@@ -458,25 +463,15 @@ function getBookmarkIdMap(cache) {
 
 // --- Batched DOM Write Helpers (Zero Redundant innerHTML / textContent Mutations) ---
 
-function toggleRowHiddenFast(item, meta, shouldHide) {
+function toggleRowHiddenFast(item, shouldHide) {
     if (item.classList.contains('hidden') !== shouldHide) {
         item.classList.toggle('hidden', shouldHide);
     }
-    meta.isHidden = shouldHide;
 }
 
 function toggleClassIfNeeded(el, className, shouldHave) {
     if (el.classList.contains(className) !== shouldHave) {
         el.classList.toggle(className, shouldHave);
-    }
-}
-
-const MAX_DOM_HIGHLIGHT_MARKS = 4;
-
-function setTextNodeFast(textNode, val) {
-    if (textNode._val !== val) {
-        textNode.nodeValue = val;
-        textNode._val = val;
     }
 }
 
@@ -488,7 +483,11 @@ function restoreTitleElement(titleEl, meta) {
             while (titleEl.lastChild && titleEl.lastChild !== meta.titlePool.texts[0]) {
                 titleEl.removeChild(titleEl.lastChild);
             }
-            setTextNodeFast(meta.titlePool.texts[0], orig);
+            const t0 = meta.titlePool.texts[0];
+            if (t0._val !== orig) {
+                t0.nodeValue = orig;
+                t0._val = orig;
+            }
         } else {
             titleEl.textContent = orig;
         }
@@ -499,80 +498,6 @@ function restoreTitleElement(titleEl, meta) {
         meta.titlePool.mountedCount = 0;
     }
     dirtyHighlightedTitles.delete(titleEl);
-}
-
-/**
- * Renders `<mark>` segments into `containerEl` using reusable `Text` and `<mark>`
- * DOM nodes stored on `pool`, updating `.nodeValue` in place with incremental tail
- * grow/shrink without invoking the HTML parser (`innerHTML`) or re-allocating nodes.
- */
-function renderHighlightNodesFromPool(containerEl, pool, rawText, intervals, markClass, trailingSuffix = '') {
-    const m = intervals.length > MAX_DOM_HIGHLIGHT_MARKS ? MAX_DOM_HIGHLIGHT_MARKS : intervals.length;
-    while (pool.marks.length < m) {
-        const markEl = document.createElement('mark');
-        markEl.className = markClass;
-        const markText = document.createTextNode('');
-        markText._val = '';
-        markEl.appendChild(markText);
-        markEl._text = markText;
-        pool.marks.push(markEl);
-    }
-    while (pool.texts.length < m + 1) {
-        const t = document.createTextNode('');
-        t._val = '';
-        pool.texts.push(t);
-    }
-
-    setTextNodeFast(pool.texts[0], rawText.slice(0, intervals[0].start));
-    for (let i = 0; i < m; i++) {
-        const seg = intervals[i];
-        setTextNodeFast(pool.marks[i]._text, rawText.slice(seg.start, seg.end));
-        const nextStart = (i + 1 < m) ? intervals[i + 1].start : rawText.length;
-        const tailSlice = rawText.slice(seg.end, nextStart);
-        setTextNodeFast(
-            pool.texts[i + 1],
-            (i + 1 === m && trailingSuffix) ? (tailSlice + trailingSuffix) : tailSlice
-        );
-    }
-
-    const prevM = pool.mountedCount;
-    if (
-        prevM <= 0
-        || containerEl.firstChild !== pool.texts[0]
-        || containerEl.childNodes.length !== prevM * 2 + 1
-    ) {
-        const frag = document.createDocumentFragment();
-        frag.appendChild(pool.texts[0]);
-        for (let i = 0; i < m; i++) {
-            frag.appendChild(pool.marks[i]);
-            frag.appendChild(pool.texts[i + 1]);
-        }
-        containerEl.replaceChildren(frag);
-        pool.mountedCount = m;
-        return;
-    }
-
-    if (m < prevM) {
-        let toPop = (prevM - m) * 2;
-        while (toPop > 0 && containerEl.lastChild && containerEl.lastChild !== pool.texts[0]) {
-            containerEl.removeChild(containerEl.lastChild);
-            toPop--;
-        }
-        pool.mountedCount = m;
-    } else if (m > prevM) {
-        if (m - prevM === 1) {
-            containerEl.appendChild(pool.marks[prevM]);
-            containerEl.appendChild(pool.texts[prevM + 1]);
-        } else {
-            const frag = document.createDocumentFragment();
-            for (let i = prevM; i < m; i++) {
-                frag.appendChild(pool.marks[i]);
-                frag.appendChild(pool.texts[i + 1]);
-            }
-            containerEl.appendChild(frag);
-        }
-        pool.mountedCount = m;
-    }
 }
 
 function removeDomainBadge(item, meta) {
@@ -623,7 +548,7 @@ function applyRowHighlightAndDomainWrite(item, meta, plan, matches, titleMatches
                 if (!(hasOriginal && meta.lastHighlightKey === targetKey)) {
                     const intervals = findHighlightIntervals(originalTitle, plan);
                     if (intervals) {
-                        renderHighlightNodesFromPool(titleEl, meta.titlePool, originalTitle, intervals, 'title-match');
+                        renderPooledHighlight(titleEl, originalTitle, intervals, meta.titlePool, 'title-match');
                         if (!hasOriginal) {
                             titleEl.setAttribute('data-original-text', originalTitle);
                         }
@@ -652,7 +577,7 @@ function applyRowHighlightAndDomainWrite(item, meta, plan, matches, titleMatches
             if (meta.lastDomainHighlightKey !== domainKey || !domainEl.firstChild) {
                 const domainIntervals = findHighlightIntervals(meta.domain, plan);
                 if (domainIntervals) {
-                    renderHighlightNodesFromPool(domainEl, meta.domainPool, meta.domain, domainIntervals, 'url-match', '...');
+                    renderPooledHighlight(domainEl, meta.domain, domainIntervals, meta.domainPool, 'url-match', '...');
                 } else {
                     domainEl.textContent = `${meta.domain}...`;
                     meta.domainPool.mountedCount = 0;
@@ -830,7 +755,7 @@ function writeTabsAndGroupsPass(pass, plan, applyHighlights) {
 
     for (let i = 0; i < tabOps.length; i++) {
         const { item, meta, matches, titleMatches, urlOnlyMatch } = tabOps[i];
-        toggleRowHiddenFast(item, meta, !matches);
+        toggleRowHiddenFast(item, !matches);
         applyTabUrlMatchDataset(item, meta, urlOnlyMatch);
 
         if (applyHighlights) {
@@ -932,7 +857,7 @@ function writeOtherWindowsPass(pass, plan, applyHighlights) {
 
     for (let i = 0; i < tabOps.length; i++) {
         const { item, meta, matches, titleMatches, urlOnlyMatch } = tabOps[i];
-        toggleRowHiddenFast(item, meta, !matches);
+        toggleRowHiddenFast(item, !matches);
         applyTabUrlMatchDataset(item, meta, urlOnlyMatch);
 
         if (applyHighlights) {
@@ -1014,7 +939,7 @@ function writeListSectionPass(pass, plan, revealMode) {
 
     for (let i = 0; i < rowOps.length; i++) {
         const { item, meta, matches, titleMatches, showDomain } = rowOps[i];
-        toggleRowHiddenFast(item, meta, !matches);
+        toggleRowHiddenFast(item, !matches);
         applyRowHighlightAndDomainWrite(item, meta, plan, matches, titleMatches, showDomain, meta.contentEl);
     }
 
@@ -1384,7 +1309,6 @@ async function filterBookmarks(keywords, regexes = [], tags = []) {
 }
 
 function dispatchSearchResultUpdated(totalTabSideCount, bookmarkCount, pinCandidateTabIds) {
-    hasPendingLoadingUI = false;
     document.dispatchEvent(new CustomEvent('searchResultUpdated', {
         detail: {
             tabCount: totalTabSideCount,
@@ -1406,15 +1330,14 @@ async function handleSearch() {
     const plan = compileSearchQueryPlan(rawValue);
 
     // Fast idle short-circuit: updateTabList() and refreshBookmarks() invoke handleSearch()
-    // on every browser event even when the search box is empty. When no filter, highlight,
-    // or loading state is active, return immediately in O(1) without touching 1,500+ DOM nodes.
+    // on every browser event even when the search box is empty. When no filter or highlight
+    // is active, return immediately in O(1) without touching 1,500+ DOM nodes.
     if (plan.isEmpty) {
         const thisGen = ++bookmarkSearchGeneration;
         if (!hasActiveDomFilter && !isFiltering) {
             const resultCountEl = getSearchResultCountEl();
             const noResultsEl = getNoSearchResultsEl();
-            const uiNeedsReset = hasPendingLoadingUI
-                || Boolean(resultCountEl && !resultCountEl.classList.contains('hidden'))
+            const uiNeedsReset = Boolean(resultCountEl && !resultCountEl.classList.contains('hidden'))
                 || Boolean(noResultsEl && !noResultsEl.classList.contains('hidden'));
             if (uiNeedsReset) {
                 lastStaticCounts = {
@@ -1562,8 +1485,11 @@ async function handleSearch() {
  */
 function refilterDynamicSections() {
     const searchBox = getSearchBox();
-    const plan = compileSearchQueryPlan(searchBox ? searchBox.value : '');
+    const rawQuery = searchBox ? searchBox.value : '';
+    const plan = compileSearchQueryPlan(rawQuery);
     if (plan.isEmpty) return;
+
+    hasActiveDomFilter = true;
 
     let readingListCount = lastStaticCounts.readingListCount;
     let newswireCount = 0;

@@ -6,53 +6,8 @@ import * as prefs from '../prefs/prefsStore.js';
 import * as readingListManager from '../readingListManager.js';
 import * as modalManager from '../modalManager.js';
 import { CHECK_ICON_SVG, CLOCK_ICON_SVG, PLUS_ICON_SVG } from '../icons.js';
+import { reconcileChildrenFast } from '../utils/domUtils.js';
 import { getSummary as readSummary } from '../readingList/summaryStore.js';
-
-/**
- * O(N) pointer-based child reconciler using `firstElementChild` / `nextElementSibling`.
- * Avoids O(N^2) live `HTMLCollection` indexing, batches initial renders via `DocumentFragment`,
- * and never detaches unchanged rows (preserving focus, scroll position, and hover state).
- *
- * @param {HTMLElement} containerEl
- * @param {HTMLElement[]} desiredNodes
- */
-function reconcileChildren(containerEl, desiredNodes) {
-    const len = desiredNodes.length;
-    if (len === 0) {
-        if (containerEl.firstChild) containerEl.replaceChildren();
-        return;
-    }
-
-    if (!containerEl.firstElementChild) {
-        if (containerEl.firstChild) containerEl.replaceChildren();
-        if (len === 1) {
-            containerEl.appendChild(desiredNodes[0]);
-            return;
-        }
-        const fragment = document.createDocumentFragment();
-        for (let i = 0; i < len; i++) {
-            fragment.appendChild(desiredNodes[i]);
-        }
-        containerEl.appendChild(fragment);
-        return;
-    }
-
-    let cursor = containerEl.firstElementChild;
-    for (let i = 0; i < len; i++) {
-        const desired = desiredNodes[i];
-        if (cursor === desired) {
-            cursor = cursor.nextElementSibling;
-        } else {
-            containerEl.insertBefore(desired, cursor);
-        }
-    }
-
-    while (cursor) {
-        const next = cursor.nextElementSibling;
-        containerEl.removeChild(cursor);
-        cursor = next;
-    }
-}
 
 /**
  * Extracts hostname from an http(s) URL without `new URL()` overhead on standard URLs.
@@ -127,21 +82,21 @@ let toggleInitialized = false;
 let listenerAbortController = null;
 let container = null;
 let currentRefreshCallback = null;
-let readingListSearchGeneration = 0;
 let cachedEmptyState = null;
 
 /** @type {Map<string, Object>} Keyed DOM node pool mapped by entry `url` */
 let readingListNodeCache = new Map();
 
-/** Cached sort preference to eliminate per-render storage IPC round-trips */
+/** Cached sort preference to eliminate per-render storage IPC round-trips after initial hydration */
 const VALID_SORT_ORDERS = new Set(['date-newest', 'date-oldest', 'title']);
-const SORT_PREF_STORAGE_KEY = prefs.prefStorageKey('readingListSortOrder');
 
 let cachedSortOrder = 'date-newest';
 let sortOrderHydrated = false;
 let sortOrderHydratingPromise = null;
 let sortOrderVersion = 0;
-let boundStorageOnChanged = null;
+let sortEventSubscribed = false;
+let renderGeneration = 0;
+let hasPaintedCurrentContainer = false;
 let lastRenderedEntries = null;
 let lastRenderedContainer = null;
 
@@ -156,57 +111,32 @@ function syncSortSelectValue(sortOrder) {
     }
 }
 
-function extractSortOrderFromStorageChanges(changes, areaName) {
-    if (!changes || typeof changes !== 'object') return null;
-    if (areaName === 'local' && SORT_PREF_STORAGE_KEY in changes) {
-        const rec = changes[SORT_PREF_STORAGE_KEY]?.newValue;
-        const raw = (rec && typeof rec === 'object' && 'v' in rec) ? rec.v : rec;
-        return normalizeSortOrder(raw);
-    }
-    if ((areaName === 'local' || areaName === 'sync') && 'readingListSortOrder' in changes) {
-        const rec = changes.readingListSortOrder?.newValue;
-        const raw = (rec && typeof rec === 'object' && 'v' in rec) ? rec.v : rec;
-        return normalizeSortOrder(raw);
-    }
-    return null;
-}
-
-function handleSortOrderStorageChanged(changes, areaName) {
-    const nextSort = extractSortOrderFromStorageChanges(changes, areaName);
-    if (nextSort === null) return;
-
+function handleSortOrderChanged(e) {
+    const nextSort = normalizeSortOrder(e?.detail?.sortOrder);
     sortOrderVersion++;
     sortOrderHydrated = true;
     const changed = nextSort !== cachedSortOrder;
     cachedSortOrder = nextSort;
     syncSortSelectValue(nextSort);
 
-    if (!changed) return;
-
     if (
-        lastRenderedContainer
+        (changed || !hasPaintedCurrentContainer)
+        && lastRenderedContainer
         && lastRenderedContainer.isConnected
         && Array.isArray(lastRenderedEntries)
-        && lastRenderedEntries.length > 0
     ) {
-        reconcileReadingListEntries(lastRenderedEntries, lastRenderedContainer, cachedSortOrder);
+        ++renderGeneration;
+        paintReadingListNow(lastRenderedEntries, lastRenderedContainer);
     }
 }
 
-function ensureSortOrderStorageSubscription() {
-    const onChanged = typeof chrome !== 'undefined' ? chrome?.storage?.onChanged : null;
-    if (!onChanged || typeof onChanged.addListener !== 'function') return;
-    if (boundStorageOnChanged === onChanged) return;
-    if (boundStorageOnChanged && typeof boundStorageOnChanged.removeListener === 'function') {
-        try {
-            boundStorageOnChanged.removeListener(handleSortOrderStorageChanged);
-        } catch (_err) {
-            // Ignore detached mock errors during test teardown
-        }
-    }
-    boundStorageOnChanged = onChanged;
-    onChanged.addListener(handleSortOrderStorageChanged);
+function ensureSortOrderEventSubscription() {
+    if (sortEventSubscribed || typeof document === 'undefined') return;
+    sortEventSubscribed = true;
+    document.addEventListener('readingListSortOrderChanged', handleSortOrderChanged);
 }
+
+ensureSortOrderEventSubscription();
 
 /** @type {HTMLElement|null} Tracks focused element inside reading list */
 let lastFocusedReadingListItem = null;
@@ -233,6 +163,8 @@ export function resetReadingListCache() {
     sortOrderHydrated = false;
     sortOrderHydratingPromise = null;
     sortOrderVersion++;
+    renderGeneration++;
+    hasPaintedCurrentContainer = false;
     lastRenderedEntries = null;
     lastRenderedContainer = null;
 }
@@ -253,19 +185,12 @@ export function resetReadingListListeners() {
         listenerAbortController.abort();
         listenerAbortController = null;
     }
-    if (boundStorageOnChanged && typeof boundStorageOnChanged.removeListener === 'function') {
-        try {
-            boundStorageOnChanged.removeListener(handleSortOrderStorageChanged);
-        } catch (_err) {
-            // Ignore detached mock errors during test teardown
-        }
-    }
-    boundStorageOnChanged = null;
     listenersInitialized = false;
     toggleInitialized = false;
     currentRefreshCallback = null;
     container = null;
     lastFocusedReadingListItem = null;
+    hasPaintedCurrentContainer = false;
     lastRenderedEntries = null;
     lastRenderedContainer = null;
 }
@@ -397,7 +322,7 @@ function initReadingListListeners(containerElement) {
                 setTimeout(() => {
                     item.remove();
                     if (container && !container.querySelector('.reading-list-item')) {
-                        reconcileChildren(container, [getReadingListEmptyState()]);
+                        reconcileChildrenFast(container, [getReadingListEmptyState()]);
                         updateClearAllReadButton(false);
                     }
                 }, 150);
@@ -438,9 +363,9 @@ function initReadingListListeners(containerElement) {
             if (
                 lastRenderedContainer === container
                 && Array.isArray(lastRenderedEntries)
-                && lastRenderedEntries.length > 0
             ) {
-                reconcileReadingListEntries(lastRenderedEntries, container, cachedSortOrder);
+                ++renderGeneration;
+                paintReadingListNow(lastRenderedEntries, container);
             }
             await prefs.setPrefsFromObject({ readingListSortOrder: sortOrder });
             handleRefresh();
@@ -704,7 +629,7 @@ function reconcileReadingListEntries(entries, containerElement, sortOrder) {
         children[i] = getOrCreateReadingListItem(entry, isNew);
     }
 
-    reconcileChildren(containerElement, children);
+    reconcileChildrenFast(containerElement, children);
 
     // Prune deleted entries from cache
     if (readingListNodeCache.size > aliveUrls.size) {
@@ -728,68 +653,39 @@ function reconcileReadingListEntries(entries, containerElement, sortOrder) {
     document.dispatchEvent(new CustomEvent('sectionContentRerendered', { detail: { section: 'readingList' } }));
 }
 
-function ensureSortOrderHydrated() {
-    if (sortOrderHydrated || sortOrderHydratingPromise) return;
+async function hydrateSortOrderOnce() {
+    if (sortOrderHydrated) return;
+    if (sortOrderHydratingPromise) {
+        await sortOrderHydratingPromise;
+        return;
+    }
     const hydrationVersion = sortOrderVersion;
-    sortOrderHydratingPromise = prefs.getPrefsLike({ readingListSortOrder: 'date-newest' })
-        .then(result => {
-            sortOrderHydratingPromise = null;
-            if (hydrationVersion !== sortOrderVersion) {
-                sortOrderHydrated = true;
-                return;
+    sortOrderHydratingPromise = (async () => {
+        try {
+            const result = await prefs.getPrefsLike({ readingListSortOrder: 'date-newest' });
+            if (hydrationVersion === sortOrderVersion) {
+                cachedSortOrder = normalizeSortOrder(result && result.readingListSortOrder);
             }
-            sortOrderHydrated = true;
-            const persistedSort = normalizeSortOrder(result && result.readingListSortOrder);
-            if (persistedSort !== cachedSortOrder) {
-                cachedSortOrder = persistedSort;
-                syncSortSelectValue(cachedSortOrder);
-                if (
-                    lastRenderedContainer
-                    && lastRenderedContainer.isConnected
-                    && Array.isArray(lastRenderedEntries)
-                    && lastRenderedEntries.length > 0
-                ) {
-                    reconcileReadingListEntries(lastRenderedEntries, lastRenderedContainer, cachedSortOrder);
-                }
-            } else {
-                syncSortSelectValue(cachedSortOrder);
-            }
-        })
-        .catch(err => {
-            sortOrderHydratingPromise = null;
+        } catch (err) {
             console.warn('Failed to load reading list sort preference:', err);
-        });
+        } finally {
+            sortOrderHydratingPromise = null;
+            sortOrderHydrated = true;
+            syncSortSelectValue(cachedSortOrder);
+        }
+    })();
+    await sortOrderHydratingPromise;
 }
 
-/**
- * Renders reading list entries into a container using keyed O(N) DOM reconciliation.
- * @param {Array} entries - Reading list entries from chrome.readingList.query()
- * @param {HTMLElement} containerElement - The container to render into
- * @param {Function} refreshCallback - Callback to refresh the list after changes
- */
-export function renderReadingList(entries, containerElement, refreshCallback) {
-    ensureSortOrderStorageSubscription();
-    if (containerElement.id === 'reading-list' && (!listenersInitialized || container !== containerElement)) {
-        initReadingListListeners(containerElement);
-    }
-
-    // Initialize toggle button (separate from list listeners)
-    initToggleButton();
-
-    currentRefreshCallback = refreshCallback;
-    lastRenderedContainer = containerElement;
-    lastRenderedEntries = Array.isArray(entries) ? entries : [];
-
-    // Increment generation counter for race condition prevention
-    ++readingListSearchGeneration;
+function paintReadingListNow(entries, containerElement) {
+    hasPaintedCurrentContainer = true;
 
     if (!entries || entries.length === 0) {
         readingListNodeCache.clear();
         syncSortSelectValue(cachedSortOrder);
-        reconcileChildren(containerElement, [getReadingListEmptyState()]);
+        reconcileChildrenFast(containerElement, [getReadingListEmptyState()]);
         updateClearAllReadButton(false);
         document.dispatchEvent(new CustomEvent('sectionContentRerendered', { detail: { section: 'readingList' } }));
-        ensureSortOrderHydrated();
         return;
     }
 
@@ -802,13 +698,47 @@ export function renderReadingList(entries, containerElement, refreshCallback) {
         }
     }
     updateClearAllReadButton(hasReadItems);
-
-    // Reconcile immediately using cached sort preference (zero async IPC delay on warm renders!)
     reconcileReadingListEntries(entries, containerElement, cachedSortOrder);
+}
 
-    // One-time async hydration of persisted sort preference on first render,
-    // guarded by sortOrderVersion so user/storage updates during flight are never clobbered.
-    ensureSortOrderHydrated();
+/**
+ * Renders reading list entries into a container using keyed O(N) DOM reconciliation.
+ * Awaits initial sort preference hydration on the very first render (preventing an
+ * initial `date-newest` flash), then executes synchronously on all warm renders.
+ *
+ * @param {Array} entries - Reading list entries from chrome.readingList.query()
+ * @param {HTMLElement} containerElement - The container to render into
+ * @param {Function} refreshCallback - Callback to refresh the list after changes
+ * @returns {Promise<void>}
+ */
+export function renderReadingList(entries, containerElement, refreshCallback) {
+    ensureSortOrderEventSubscription();
+    if (lastRenderedContainer !== containerElement) {
+        hasPaintedCurrentContainer = false;
+    }
+    if (containerElement.id === 'reading-list' && (!listenersInitialized || container !== containerElement)) {
+        initReadingListListeners(containerElement);
+    }
+
+    // Initialize toggle button (separate from list listeners)
+    initToggleButton();
+
+    currentRefreshCallback = refreshCallback;
+    lastRenderedContainer = containerElement;
+    lastRenderedEntries = Array.isArray(entries) ? entries : [];
+    const thisRenderGen = ++renderGeneration;
+
+    if (!sortOrderHydrated) {
+        return (async () => {
+            await hydrateSortOrderOnce();
+            // Coalesce if a newer renderReadingList call or sort event already rendered
+            if (thisRenderGen !== renderGeneration) return;
+            paintReadingListNow(lastRenderedEntries, containerElement);
+        })();
+    }
+
+    paintReadingListNow(entries, containerElement);
+    return Promise.resolve();
 }
 
 /**

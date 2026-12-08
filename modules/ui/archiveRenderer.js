@@ -12,6 +12,7 @@ import { formatRelativeTime, formatWakeTime } from '../utils/timeUtils.js';
 import { debounce } from '../utils/functionUtils.js';
 import * as modal from '../modalManager.js';
 import { renderIcon, CLOCK_ICON_SVG } from '../icons.js';
+import { reconcileChildrenFast } from '../utils/domUtils.js';
 import { showToast, hideToast, claimUndo } from './toast.js';
 import { resolveSnoozeSlots } from '../lifecycle/lifecycleLogic.js';
 
@@ -56,52 +57,6 @@ export function resetArchiveCache() {
  */
 export function getArchiveNodeCacheSize() {
     return archiveNodeCache.size;
-}
-
-/**
- * O(N) pointer-based child reconciler using `firstElementChild` / `nextElementSibling`.
- * Batches empty-container population via a single `DocumentFragment` and never detaches
- * unchanged sibling rows.
- *
- * @param {HTMLElement} containerEl
- * @param {HTMLElement[]} desiredNodes
- */
-function reconcileChildren(containerEl, desiredNodes) {
-    const len = desiredNodes.length;
-    if (len === 0) {
-        if (containerEl.firstChild) containerEl.replaceChildren();
-        return;
-    }
-
-    if (!containerEl.firstElementChild) {
-        if (containerEl.firstChild) containerEl.replaceChildren();
-        if (len === 1) {
-            containerEl.appendChild(desiredNodes[0]);
-            return;
-        }
-        const fragment = document.createDocumentFragment();
-        for (let i = 0; i < len; i++) {
-            fragment.appendChild(desiredNodes[i]);
-        }
-        containerEl.appendChild(fragment);
-        return;
-    }
-
-    let cursor = containerEl.firstElementChild;
-    for (let i = 0; i < len; i++) {
-        const desired = desiredNodes[i];
-        if (cursor === desired) {
-            cursor = cursor.nextElementSibling;
-        } else {
-            containerEl.insertBefore(desired, cursor);
-        }
-    }
-
-    while (cursor) {
-        const next = cursor.nextElementSibling;
-        containerEl.removeChild(cursor);
-        cursor = next;
-    }
 }
 
 function getSafeUILanguage() {
@@ -332,7 +287,7 @@ export async function refreshArchiveSection() {
 
     if (total === 0) {
         archiveNodeCache.clear();
-        reconcileChildren(list, [getArchiveEmptyState()]);
+        reconcileChildrenFast(list, [getArchiveEmptyState()]);
         return;
     }
 
@@ -374,7 +329,7 @@ export async function refreshArchiveSection() {
         children[outIdx++] = getOrCreateArchiveItem(item, false, now, resolvedLang);
     }
 
-    reconcileChildren(list, children);
+    reconcileChildrenFast(list, children);
 
     // Prune deleted/restored item nodes from cache
     if (archiveNodeCache.size > aliveIds.size) {

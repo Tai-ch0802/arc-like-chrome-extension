@@ -840,17 +840,22 @@ function _hydrateAndIndexBookmarkCache(rawEntries) {
 }
 
 /**
- * Fetches the Chrome bookmark tree supporting both callback-style and Promise-style APIs/mocks.
+ * Fetches the Chrome bookmark tree supporting both callback-style (with `chrome.runtime.lastError`)
+ * and Promise-style APIs/mocks.
  * @returns {Promise<Array>}
  */
-function _fetchBookmarkTree() {
+export function fetchBookmarkTree() {
   return new Promise((resolve, reject) => {
     let settled = false;
     const done = (res) => {
-      if (!settled) {
-        settled = true;
-        resolve(res);
+      if (settled) return;
+      settled = true;
+      const lastErr = typeof chrome !== 'undefined' && chrome?.runtime?.lastError;
+      if (lastErr) {
+        reject(new Error(lastErr.message || String(lastErr)));
+        return;
       }
+      resolve(res);
     };
     try {
       const maybePromise = chrome.bookmarks.getTree(done);
@@ -910,19 +915,37 @@ function flattenBookmarkTree(nodes, pathStack = [], result = []) {
 /**
  * Builds the bookmark cache from the Chrome bookmark tree and saves clean schema to storage,
  * while hydrating in-memory O(1) indexes and normalized `_lowerTitle`/`_lowerUrl`/`_domain` fields.
+ *
+ * When `persistInBackground: true` is specified (live bookmark updates), in-memory caches are
+ * updated immediately so visible DOM repaint is never blocked behind storage serialization.
+ *
+ * @param {{persistInBackground?: boolean, throwOnError?: boolean}} [options]
  */
-export async function buildBookmarkCache() {
+export async function buildBookmarkCache({ persistInBackground = false, throwOnError = false } = {}) {
   try {
-    const tree = await _fetchBookmarkTree();
-    if (tree && tree[0] && tree[0].children) {
-      bookmarkTreeCache = tree;
-      const persistedEntries = flattenBookmarkTree(tree[0].children, [], []);
-      bookmarkCache = _hydrateAndIndexBookmarkCache(persistedEntries);
+    const tree = await fetchBookmarkTree();
+    if (!tree || !tree[0] || !tree[0].children) {
+      if (throwOnError) {
+        throw new Error('Bookmark tree unavailable');
+      }
+      return;
+    }
+    bookmarkTreeCache = tree;
+    const persistedEntries = flattenBookmarkTree(tree[0].children, [], []);
+    bookmarkCache = _hydrateAndIndexBookmarkCache(persistedEntries);
+    bookmarkCacheInitialized = true;
+    if (persistInBackground) {
+      setStorage('local', { [BOOKMARK_CACHE_KEY]: persistedEntries }).catch((error) => {
+        console.error('[stateManager] Error persisting bookmark cache:', error);
+      });
+    } else {
       await setStorage('local', { [BOOKMARK_CACHE_KEY]: persistedEntries });
-      bookmarkCacheInitialized = true;
     }
   } catch (error) {
     console.error('[stateManager] Error building bookmark cache:', error);
+    if (throwOnError) {
+      throw error;
+    }
   }
 }
 
