@@ -24,7 +24,7 @@ npx jest usecase_tests/puppeteer_tests/<file>.test.js   # 單檔（迭代最快�
 | 前綴 | 誰會跑 | 用途 |
 |---|---|---|
 | `happy_path_*.test.js` | CI ＋ `npm run test:ci` 快驗 | 核心動線 |
-| 無前綴 `*.test.js` | CI（`test:ci` 不跑） | edge case；失敗一樣會讓 CI 變紅，必須穩定通過 |
+| 無前綴 `*.test.js` | CI（`test:ci` 不跑） | edge case／效能 benchmark（`perf_*`）；失敗一樣會讓 CI 變紅，必須穩定通過 |
 
 ## 撰寫 E2E 的鐵則
 

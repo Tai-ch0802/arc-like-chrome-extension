@@ -29,7 +29,7 @@ jobs:
             # happy-path 快驗 (僅 happy_path_*，--bail；CI 實際跑全部 E2E)
             npm run test:ci
 
-            # 執行所有測試 (包含 edge cases)
+            # 執行全部 E2E (含 edge cases；不含單元測試)
             npm test
 
             # 執行特定測試檔案
