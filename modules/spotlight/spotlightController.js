@@ -1,7 +1,7 @@
 /**
  * Spotlight controller — renders dataProvider results into the popup window,
  * provides O(1) keyboard navigation, instant frame-aligned filtering, keyed DOM
- * row reuse (zero favicon flicker), and Enter / Quick-Shortcut execution.
+ * row reuse (zero favicon flicker), and Enter execution.
  */
 import * as api from '../apiManager.js';
 import { searchAll, invalidateSpotlightCorpus } from '../commandPalette/dataProvider.js';
@@ -9,17 +9,7 @@ import { isImageSrc } from '../utils/iconUtils.js';
 import { renderIconEl, hasIcon } from '../icons.js';
 import { recordSearchQuery } from '../searchHistoryStore.js';
 import { initSearchHistoryBar } from '../ui/searchHistoryUI.js';
-
-export function isMacPlatform(nav = globalThis.navigator) {
-    if (!nav) return false;
-    const platform = nav.userAgentData?.platform || nav.platform || '';
-    if (platform) {
-        return /Mac|iPhone|iPad|iPod/i.test(platform);
-    }
-    return /Mac|iPhone|iPad|iPod|darwin/i.test(nav.userAgent || '');
-}
-
-const SHORTCUT_PREFIX = isMacPlatform() ? '⌘' : 'Alt+';
+import { reconcileChildrenFast } from '../ui/tab/reconcileChildren.js';
 
 let inputEl = null;
 let resultsEl = null;
@@ -28,8 +18,6 @@ let resultsEl = null;
  * @typedef {Object} ActiveResultEntry
  * @property {object} item
  * @property {HTMLElement} row
- * @property {HTMLElement|null} shortcutEl
- * @property {string} baseShortcut
  */
 
 /** @type {ActiveResultEntry[]} */
@@ -50,7 +38,7 @@ let pendingScrollTarget = null;
 let controllerAbort = null;
 
 /** Keyed DOM pools for zero-flicker row & header reuse across keystrokes. */
-/** @type {Map<string, {row: HTMLElement, iconEl: HTMLElement, titleEl: HTMLElement, subtitleEl: HTMLElement|null, metaEl: HTMLElement, shortcutEl: HTMLElement, iconSig: string, titleText: string, subtitleText: string}>} */
+/** @type {Map<string, {row: HTMLElement, iconEl: HTMLElement, titleEl: HTMLElement, subtitleEl: HTMLElement|null, metaEl: HTMLElement, iconSig: string, titleText: string, subtitleText: string}>} */
 const rowPool = new Map();
 /** @type {Map<string, HTMLElement>} */
 const headerPool = new Map();
@@ -179,13 +167,16 @@ function handleEscapeKeydown(e) {
 }
 
 function handleInputKeydown(e) {
-    const isMacCtrlNav = e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && isMacPlatform();
-    if (e.key === 'ArrowDown' || (isMacCtrlNav && e.key === 'n')) {
+    // Spotlight runs in an extension popup (`TYPE_APP_POPUP`), where Chromium reserves
+    // no browser shortcuts (`IsReservedCommandOrKey` returns false), so Ctrl+N / Ctrl+P
+    // works uniformly across macOS, Windows, and Linux.
+    const isCtrlNav = e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
+    if (e.key === 'ArrowDown' || (isCtrlNav && e.key === 'n')) {
         e.preventDefault();
         moveActive(1);
         return;
     }
-    if (e.key === 'ArrowUp' || (isMacCtrlNav && e.key === 'p')) {
+    if (e.key === 'ArrowUp' || (isCtrlNav && e.key === 'p')) {
         e.preventDefault();
         moveActive(-1);
         return;
@@ -203,16 +194,6 @@ function handleInputKeydown(e) {
     if (e.key === 'Enter') {
         e.preventDefault();
         executeActive();
-        return;
-    }
-    // Quick-jump shortcut: Cmd+1..9 (macOS) or Alt+1..9 -> select & execute item 1..9
-    if ((e.metaKey || e.altKey) && !e.ctrlKey && !e.shiftKey && e.key >= '1' && e.key <= '9') {
-        const targetIdx = e.key.charCodeAt(0) - 49; // '1' -> 0
-        if (targetIdx >= 0 && targetIdx < currentResults.length) {
-            e.preventDefault();
-            setActive(targetIdx);
-            executeActive();
-        }
     }
 }
 
@@ -224,39 +205,6 @@ export async function refresh() {
     const groups = await searchAll(query);
     if (myId !== currentRequestId) return; // Discard superseded query result
     renderGroups(groups);
-}
-
-/**
- * Minimal in-place child reconciliation so unchanged rows remain attached
- * (avoiding layout thrash and favicon `<img>` re-decoding while typing).
- * @param {HTMLElement} container
- * @param {HTMLElement[]} desired
- */
-function reconcileResultsDOM(container, desired) {
-    if (container.childNodes.length === 0) {
-        if (desired.length === 0) return;
-        const frag = document.createDocumentFragment();
-        for (let i = 0; i < desired.length; i++) {
-            frag.appendChild(desired[i]);
-        }
-        container.appendChild(frag);
-        return;
-    }
-
-    let cursor = container.firstChild;
-    for (let i = 0; i < desired.length; i++) {
-        const node = desired[i];
-        if (node === cursor) {
-            cursor = cursor.nextSibling;
-        } else {
-            container.insertBefore(node, cursor);
-        }
-    }
-    while (cursor) {
-        const next = cursor.nextSibling;
-        container.removeChild(cursor);
-        cursor = next;
-    }
 }
 
 function getOrCreateGroupHeader(group) {
@@ -297,7 +245,6 @@ function getOrUpdateRow(item, index) {
         ? (api.getMessage(item.titleKey) || item.titleKey)
         : (item.title || '');
     const resolvedSubtitle = item.subtitle || '';
-    const baseShortcut = index < 9 ? `${SHORTCUT_PREFIX}${index + 1}` : '';
     const rowId = `spotlight-row-${index}`;
     const indexStr = String(index);
 
@@ -330,14 +277,8 @@ function getOrUpdateRow(item, index) {
             metaEl.appendChild(subtitleEl);
         }
 
-        const shortcutEl = document.createElement('span');
-        shortcutEl.className = 'cmd-palette-shortcut cmd-palette-subtitle';
-        shortcutEl.setAttribute('aria-hidden', 'true');
-        shortcutEl.textContent = baseShortcut;
-
         row.appendChild(iconEl);
         row.appendChild(metaEl);
-        row.appendChild(shortcutEl);
 
         rec = {
             row,
@@ -345,7 +286,6 @@ function getOrUpdateRow(item, index) {
             titleEl,
             subtitleEl,
             metaEl,
-            shortcutEl,
             iconSig: iconStr,
             titleText: resolvedTitle,
             subtitleText: resolvedSubtitle,
@@ -390,16 +330,11 @@ function getOrUpdateRow(item, index) {
         } else if (resolvedSubtitle && rec.subtitleEl && rec.subtitleEl.parentNode !== rec.metaEl) {
             rec.metaEl.appendChild(rec.subtitleEl);
         }
-        if (rec.shortcutEl.textContent !== baseShortcut) {
-            rec.shortcutEl.textContent = baseShortcut;
-        }
     }
 
     return {
         item,
         row: rec.row,
-        shortcutEl: rec.shortcutEl,
-        baseShortcut,
     };
 }
 
@@ -409,7 +344,6 @@ function renderGroups(groups) {
         const prev = currentResults[appliedActiveIndex];
         prev.row.classList.remove('active');
         prev.row.setAttribute('aria-selected', 'false');
-        if (prev.shortcutEl) prev.shortcutEl.textContent = prev.baseShortcut;
     }
 
     currentResults = [];
@@ -426,7 +360,7 @@ function renderGroups(groups) {
         if (emptyStateEl.textContent !== emptyMsg) {
             emptyStateEl.textContent = emptyMsg;
         }
-        reconcileResultsDOM(resultsEl, [emptyStateEl]);
+        reconcileChildrenFast(resultsEl, [emptyStateEl]);
         return;
     }
 
@@ -451,7 +385,7 @@ function renderGroups(groups) {
         }
     }
 
-    reconcileResultsDOM(resultsEl, desiredChildren);
+    reconcileChildrenFast(resultsEl, desiredChildren);
     setActive(0);
 }
 
@@ -476,9 +410,6 @@ export function setActive(index) {
         const prev = currentResults[appliedActiveIndex];
         prev.row.classList.remove('active');
         prev.row.setAttribute('aria-selected', 'false');
-        if (prev.shortcutEl) {
-            prev.shortcutEl.textContent = prev.baseShortcut;
-        }
     }
 
     activeIndex = nextIndex;
@@ -488,9 +419,6 @@ export function setActive(index) {
     if (active) {
         active.row.classList.add('active');
         active.row.setAttribute('aria-selected', 'true');
-        if (active.shortcutEl) {
-            active.shortcutEl.textContent = '↵';
-        }
         if (inputEl) {
             inputEl.setAttribute('aria-activedescendant', active.row.id);
         }

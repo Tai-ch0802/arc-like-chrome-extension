@@ -183,16 +183,7 @@ export function createTabUpdateScheduler(execute, env = {}) {
         return batch.promise;
     }
 
-    function cancelPending() {
-        if (scheduledBatch) {
-            cancelBatchTimers(scheduledBatch);
-            scheduledBatch = null;
-        }
-    }
-
     return {
         schedule,
-        cancelPending,
-        isPending: () => Boolean(scheduledBatch || inFlightPromise),
     };
 }

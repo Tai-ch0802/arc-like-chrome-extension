@@ -14,6 +14,8 @@ const VOLUME_OFF_15_SVG = renderIcon('volume_off', { size: 15 });
 const VOLUME_UP_14_SVG = renderIcon('volume_up', { size: 14 });
 const EXPAND_MORE_16_SVG = renderIcon('expand_more', { size: 16 });
 const FALLBACK_FAVICON = 'icons/fallback-favicon.svg';
+const FAVICON_RETRY_BACKOFF_MS = 30_000;
+const FAVICON_MAX_RETRIES = 3;
 
 /**
  * Module-level state for event delegation and keyed render-cycle caching.
@@ -213,12 +215,14 @@ export function getGroupHeaderElementsCache() {
 }
 
 /**
- * Instant synchronous O(1) active-tab visual update for `chrome.tabs.onActivated`.
- * Updates `.active` class and `aria-selected` immediately without waiting for
- * Chrome IPC queries, keeping `_state.active` and `tabsCache` coherent.
+ * Synchronous active-tab visual update for `chrome.tabs.onActivated`.
+ * Fast path updates the cached outgoing pointer (`currentActiveTabEl`) and
+ * incoming `tabElementsCache.get(activeTabId)` via direct Map lookup without
+ * waiting for Chrome IPC; falls back to scanning `tabElementsCache` or
+ * `querySelector` only when `currentActiveTabEl` or the cache entry is unpopulated.
  *
  * @param {number} activeTabId
- * @returns {boolean} true if the target tab element was found in cache
+ * @returns {boolean} true if the target tab element was found
  */
 export function applyActiveTabFast(activeTabId) {
     const numericId = Number(activeTabId);
@@ -301,26 +305,6 @@ export function applyAudioButtonState(audioBtn, tab) {
     }
 }
 
-export function createAudioButton(tab) {
-    const audioBtn = document.createElement('button');
-    audioBtn.type = 'button';
-    audioBtn.className = 'tab-audio-btn hidden';
-    audioBtn.tabIndex = -1;
-    audioBtn.dataset.action = 'toggle-mute';
-    applyAudioButtonState(audioBtn, tab);
-    return audioBtn;
-}
-
-export function createGroupAudioIndicator() {
-    const badge = document.createElement('span');
-    badge.className = 'group-audio-indicator hidden';
-    badge.innerHTML = VOLUME_UP_14_SVG;
-    const label = api.getMessage('audioPlayingIndicator') || 'Playing audio';
-    badge.title = label;
-    badge.setAttribute('aria-label', label);
-    return badge;
-}
-
 function buildTooltip(title, url) {
     let urlPreview = url;
     if (urlPreview && urlPreview.length > 300) {
@@ -331,6 +315,24 @@ function buildTooltip(title, url) {
 
 function resolveFaviconSrc(favIconUrl) {
     return (favIconUrl && favIconUrl.startsWith('http')) ? favIconUrl : FALLBACK_FAVICON;
+}
+
+function retryFailedFaviconsOnOnline() {
+    for (const tabItem of tabElementsCache.values()) {
+        const st = tabItem._state;
+        const favicon = tabItem._refs && tabItem._refs.favicon;
+        if (!st || !favicon || !st.faviconFailed) continue;
+        if (st.faviconFailCount > FAVICON_MAX_RETRIES) continue;
+        const nextSrc = resolveFaviconSrc(st.favIconUrl);
+        if (nextSrc === FALLBACK_FAVICON) continue;
+        st.faviconFailed = false;
+        favicon.removeAttribute('src');
+        favicon.src = nextSrc;
+    }
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('online', retryFailedFaviconsOnOnline, { passive: true });
 }
 
 function updateTabElement(tabItem, tab, groupingAvailable = state.isTabGroupingAvailable()) {
@@ -454,35 +456,25 @@ function updateTabElement(tabItem, tab, groupingAvailable = state.isTabGroupingA
         const wasFailed = st.faviconFailed;
         st.favIconUrl = rawFavIcon;
         st.faviconFailed = false;
-        st.faviconFailedAtComplete = false;
-        st.faviconRetriedAtComplete = false;
+        st.faviconLastFailedAt = 0;
+        st.faviconFailCount = 0;
+        st.faviconFailedStatus = '';
         if (prevSrc !== nextSrc || wasFailed) {
             if (wasFailed) {
                 refs.favicon.removeAttribute('src');
             }
             refs.favicon.src = nextSrc;
         }
-    } else if (urlChanged && st.faviconFailed) {
-        const nextSrc = resolveFaviconSrc(rawFavIcon);
-        st.faviconFailed = false;
-        st.faviconFailedAtComplete = false;
-        st.faviconRetriedAtComplete = rawStatus === 'complete';
-        if (nextSrc !== FALLBACK_FAVICON) {
-            refs.favicon.removeAttribute('src');
-            refs.favicon.src = nextSrc;
-        }
-    } else if (
-        st.faviconFailed
-        && !st.faviconFailedAtComplete
-        && !st.faviconRetriedAtComplete
-        && rawStatus === 'complete'
-    ) {
+    } else if (st.faviconFailed && st.faviconFailCount <= FAVICON_MAX_RETRIES) {
         const nextSrc = resolveFaviconSrc(rawFavIcon);
         if (nextSrc !== FALLBACK_FAVICON) {
-            st.faviconFailed = false;
-            st.faviconRetriedAtComplete = true;
-            refs.favicon.removeAttribute('src');
-            refs.favicon.src = nextSrc;
+            const completedAfterNonCompleteFail = st.faviconFailedStatus !== 'complete' && rawStatus === 'complete';
+            const backoffElapsed = (Date.now() - st.faviconLastFailedAt) >= FAVICON_RETRY_BACKOFF_MS;
+            if (completedAfterNonCompleteFail || backoffElapsed) {
+                st.faviconFailed = false;
+                refs.favicon.removeAttribute('src');
+                refs.favicon.src = nextSrc;
+            }
         }
     }
 
@@ -687,8 +679,9 @@ export function createTabElement(tab, { onAddToGroupClick } = {}) {
         status: rawStatus,
         favIconUrl: rawFavIcon,
         faviconFailed: false,
-        faviconFailedAtComplete: false,
-        faviconRetriedAtComplete: false,
+        faviconLastFailedAt: 0,
+        faviconFailCount: 0,
+        faviconFailedStatus: '',
         windowId: tab.windowId,
         groupId,
         inSplit: false,
@@ -698,7 +691,9 @@ export function createTabElement(tab, { onAddToGroupClick } = {}) {
     favicon.onerror = () => {
         if (favicon.getAttribute('src') === FALLBACK_FAVICON) return;
         stateObj.faviconFailed = true;
-        stateObj.faviconFailedAtComplete = stateObj.status === 'complete';
+        stateObj.faviconLastFailedAt = Date.now();
+        stateObj.faviconFailCount = (stateObj.faviconFailCount || 0) + 1;
+        stateObj.faviconFailedStatus = stateObj.status || '';
         favicon.src = FALLBACK_FAVICON;
     };
 
@@ -824,11 +819,9 @@ export function renderTabsAndGroups(tabs, groups = [], { onAddToGroupClick } = {
                     groupContent = document.createElement('div');
                     groupContent.className = 'tab-group-content';
                     groupContent.style.display = desiredDisplay;
-                    groupContent._state = { collapsed: isCollapsed };
                     groupContentElementsCache.set(group.id, groupContent);
                 } else if (groupContent.style.display !== desiredDisplay) {
                     groupContent.style.display = desiredDisplay;
-                    if (groupContent._state) groupContent._state.collapsed = isCollapsed;
                 }
                 groupContent._seenGen = renderGen;
 
@@ -892,11 +885,9 @@ export function renderTabsAndGroups(tabs, groups = [], { onAddToGroupClick } = {
                     groupContent = document.createElement('div');
                     groupContent.className = 'tab-group-content';
                     groupContent.style.display = desiredDisplay;
-                    groupContent._state = { collapsed: isCollapsed };
                     groupContentElementsCache.set(group.id, groupContent);
                 } else if (groupContent.style.display !== desiredDisplay) {
                     groupContent.style.display = desiredDisplay;
-                    if (groupContent._state) groupContent._state.collapsed = isCollapsed;
                 }
                 groupContent._seenGen = renderGen;
 

@@ -86,6 +86,7 @@ export function ensureSpotlightSessionListeners() {
         safeAddListener(chrome.tabs.onAttached, bumpTabs);
         safeAddListener(chrome.tabs.onDetached, bumpTabs);
         safeAddListener(chrome.tabs.onMoved, bumpTabs);
+        safeAddListener(chrome.tabs.onReplaced, bumpTabs);
     }
 
     if (chrome.bookmarks) {

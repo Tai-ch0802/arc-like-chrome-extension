@@ -490,39 +490,72 @@ describe('tabRenderer & splitViewRenderer — keyed DOM reuse, click & focus sta
         expect(el1.dataset.hoverNativeTitle).toBe('Solo Updated\nhttps://a.test/new');
     });
 
-    it('retries mid-load failed favicon once when status reaches complete without infinite retry loops', () => {
+    it('retries failed favicons immediately on loading -> complete, after 30s backoff, or on online event, stopping after 3 retries', () => {
+        let now = 1_000_000;
+        const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
         const iconUrl = 'https://docs.example.com/icon.png';
-        tabRenderer.renderTabsAndGroups([
-            { id: 77, windowId: 1, groupId: -1, status: 'loading', title: 'Loading...', url: 'https://docs.example.com', favIconUrl: iconUrl, active: true },
-        ], [], {});
+        try {
+            tabRenderer.renderTabsAndGroups([
+                { id: 77, windowId: 1, groupId: -1, status: 'loading', title: 'Loading...', url: 'https://docs.example.com', favIconUrl: iconUrl, active: true },
+            ], [], {});
 
-        const tabEl = tabRenderer.getTabElementsCache().get(77);
-        const img = tabEl.querySelector('.tab-favicon');
-        expect(img.getAttribute('src')).toBe(iconUrl);
+            const tabEl = tabRenderer.getTabElementsCache().get(77);
+            const img = tabEl.querySelector('.tab-favicon');
+            expect(img.getAttribute('src')).toBe(iconUrl);
 
-        // Transient failure during loading -> fallback icon
-        img.dispatchEvent(new Event('error'));
-        expect(img.getAttribute('src')).toBe('icons/fallback-favicon.svg');
+            // Failure #1 during loading -> fallback icon
+            img.dispatchEvent(new Event('error'));
+            expect(img.getAttribute('src')).toBe('icons/fallback-favicon.svg');
 
-        // Re-render at status: 'complete' with identical favIconUrl -> clears src and retries once
-        const removeAttrSpy = jest.spyOn(img, 'removeAttribute');
-        tabRenderer.renderTabsAndGroups([
-            { id: 77, windowId: 1, groupId: -1, status: 'complete', title: 'Docs Ready', url: 'https://docs.example.com', favIconUrl: iconUrl, active: true },
-        ], [], {});
-        expect(removeAttrSpy).toHaveBeenCalledWith('src');
-        expect(img.getAttribute('src')).toBe(iconUrl);
+            // Re-render at status: 'complete' -> immediate retry #1 (clears src first)
+            const removeAttrSpy = jest.spyOn(img, 'removeAttribute');
+            tabRenderer.renderTabsAndGroups([
+                { id: 77, windowId: 1, groupId: -1, status: 'complete', title: 'Docs Ready', url: 'https://docs.example.com', favIconUrl: iconUrl, active: true },
+            ], [], {});
+            expect(removeAttrSpy).toHaveBeenCalledWith('src');
+            expect(img.getAttribute('src')).toBe(iconUrl);
 
-        // Permanent 404 at status: 'complete' -> subsequent 'complete' updates must NOT retry
-        img.dispatchEvent(new Event('error'));
-        expect(img.getAttribute('src')).toBe('icons/fallback-favicon.svg');
-        removeAttrSpy.mockClear();
+            // Failure #2 while already 'complete' -> no immediate retry at +1s
+            img.dispatchEvent(new Event('error'));
+            expect(img.getAttribute('src')).toBe('icons/fallback-favicon.svg');
+            removeAttrSpy.mockClear();
 
-        tabRenderer.renderTabsAndGroups([
-            { id: 77, windowId: 1, groupId: -1, status: 'complete', title: 'Docs Ready (2)', url: 'https://docs.example.com', favIconUrl: iconUrl, active: true },
-        ], [], {});
-        expect(removeAttrSpy).not.toHaveBeenCalled();
-        expect(img.getAttribute('src')).toBe('icons/fallback-favicon.svg');
-        removeAttrSpy.mockRestore();
+            now += 1_000;
+            tabRenderer.renderTabsAndGroups([
+                { id: 77, windowId: 1, groupId: -1, status: 'complete', title: 'Docs Ready (+1s)', url: 'https://docs.example.com', favIconUrl: iconUrl, active: true },
+            ], [], {});
+            expect(removeAttrSpy).not.toHaveBeenCalled();
+            expect(img.getAttribute('src')).toBe('icons/fallback-favicon.svg');
+
+            // At +30s backoff -> retry #2 fires!
+            now += 30_000;
+            tabRenderer.renderTabsAndGroups([
+                { id: 77, windowId: 1, groupId: -1, status: 'complete', title: 'Docs Ready (+31s)', url: 'https://docs.example.com', favIconUrl: iconUrl, active: true },
+            ], [], {});
+            expect(removeAttrSpy).toHaveBeenCalledWith('src');
+            expect(img.getAttribute('src')).toBe(iconUrl);
+
+            // Failure #3 -> window 'online' event immediately triggers retry #3 without waiting 30s!
+            img.dispatchEvent(new Event('error'));
+            removeAttrSpy.mockClear();
+            window.dispatchEvent(new Event('online'));
+            expect(removeAttrSpy).toHaveBeenCalledWith('src');
+            expect(img.getAttribute('src')).toBe(iconUrl);
+
+            // Failure #4 (permanent 404 after 3 retries) -> stops retrying permanently even after +60s or 'online'!
+            img.dispatchEvent(new Event('error'));
+            removeAttrSpy.mockClear();
+            now += 60_000;
+            tabRenderer.renderTabsAndGroups([
+                { id: 77, windowId: 1, groupId: -1, status: 'complete', title: 'Docs Ready (+91s)', url: 'https://docs.example.com', favIconUrl: iconUrl, active: true },
+            ], [], {});
+            window.dispatchEvent(new Event('online'));
+            expect(removeAttrSpy).not.toHaveBeenCalled();
+            expect(img.getAttribute('src')).toBe('icons/fallback-favicon.svg');
+            removeAttrSpy.mockRestore();
+        } finally {
+            nowSpy.mockRestore();
+        }
     });
 });
 
