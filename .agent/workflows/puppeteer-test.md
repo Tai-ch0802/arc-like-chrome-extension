@@ -21,7 +21,7 @@ ls usecase_tests/puppeteer_tests/ | head -20
 
 - 共用 helper：`usecase_tests/puppeteer_tests/setup.js` 的 `setupBrowser()` / `teardownBrowser()`
   —— 會載入擴充功能、解析 extensionId、開好 `sidepanel.html`。**禁止自行 `puppeteer.launch`**。
-- 檔名規則：`happy_path_*.test.js` = CI 必跑的核心動線；無前綴 = edge case（CI 不跑）。
+- 檔名規則：`happy_path_*.test.js` = 核心動線；無前綴 = edge case。CI 兩種都跑（`npm run test:full`），`npm run test:ci` 快驗只跑 `happy_path_*`。
 
 ## 2. 撰寫測試
 
@@ -39,14 +39,14 @@ npx jest usecase_tests/puppeteer_tests/<test-file>.test.js
 
 // turbo
 ```bash
-# CI 等價快驗（僅 happy_path_*，--bail）
+# happy-path 快驗（僅 happy_path_*，--bail；不等於 CI 範圍）
 npm run test:ci
 ```
 
 ```bash
 npm test           # 全部 E2E
 npm run test:unit  # 單元測試
-npm run test:full  # 清快取後全跑（懷疑快取汙染時）
+npm run test:full  # 清快取後跑全部 E2E（CI 跑的就是這個；懷疑快取汙染時用）
 ```
 
 ## 4. Debug
