@@ -15,7 +15,7 @@ usecase_tests/
 npm run test:unit   # 單元測試（秒級，開發時優先跑）
 npm test            # E2E 全套（jest --maxWorkers=2）
 npm run test:ci     # happy-path 快驗：--bail，只跑 happy_path_* 前綴（本地用；CI 跑的是 test:full）
-npm run test:full   # 清 Jest 快取後跑 E2E 全套（CI 跑的就是這個；不含單元測試）
+npm run test:full   # E2E 全套（CI 跑的就是這個；不含單元測試）
 npx jest usecase_tests/puppeteer_tests/<file>.test.js   # 單檔（迭代最快）
 ```
 
@@ -48,7 +48,7 @@ npx jest usecase_tests/puppeteer_tests/<file>.test.js   # 單檔（迭代最快�
 
 | 觸發來源 | Job / Runner | 跑什麼 |
 |---|---|---|
-| push 到 `main`、本 repo 分支開的 PR、手動觸發 | `test` / self-hosted | `npm run test:full`：清快取後跑**全部 E2E**（job timeout 20 分） |
+| push 到 `main`、本 repo 分支開的 PR、手動觸發 | `test` / self-hosted | `npm run test:full`：跑**全部 E2E**（job timeout 20 分） |
 | 外部 fork 開的 PR | `test-fork` / GitHub-hosted | 只跑 `npm run test:unit`（安全考量，不在 self-hosted 執行外部程式碼） |
 
 本 repo 分支的 PR，**CI 不跑單元測試**——送 PR 前請在本地跑 `npm run test:unit`，並在 PR 描述回報結果。
