@@ -9,7 +9,7 @@ import { EDIT_ICON_SVG, renderIcon } from '../icons.js';
 import { otherWindowsList } from './elements.js';
 import { GROUP_COLORS, hexToRgba } from './groupColors.js';
 import { applyAudioButtonState } from './tabRenderer.js';
-import { reconcileChildrenFast } from './tab/reconcileChildren.js';
+import { reconcileChildrenFast } from '../utils/domUtils.js';
 import { hasPlayingAudio } from '../utils/tabAudioUtils.js';
 import { getPinnedWindow } from '../window/pinnedWindowStore.js';
 import { mergeOtherWindowIntoCurrent } from './pinnedWindowBar.js';

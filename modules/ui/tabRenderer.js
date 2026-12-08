@@ -6,7 +6,7 @@ import { GROUP_COLORS, hexToRgba } from './groupColors.js';
 import { getTabAudioState, hasPlayingAudio } from '../utils/tabAudioUtils.js';
 import { initTabListeners, resetTabListeners as resetListeners } from './tab/tabListeners.js';
 import { buildSplitTabsMap, createSplitOrTabRenderer } from './tab/splitViewRenderer.js';
-import { reconcileChildrenFast } from './tab/reconcileChildren.js';
+import { reconcileChildrenFast } from '../utils/domUtils.js';
 
 // Pre-rendered deterministic SVG icons to avoid repeated template work per row
 const VOLUME_UP_15_SVG = renderIcon('volume_up', { size: 15 });

@@ -12,7 +12,7 @@ import { jest } from '@jest/globals';
 import * as tabRenderer from '../../modules/ui/tabRenderer.js';
 import * as otherWindowRenderer from '../../modules/ui/otherWindowRenderer.js';
 import * as dragDrop from '../../modules/dragDropManager.js';
-import { reconcileChildrenFast } from '../../modules/ui/tab/reconcileChildren.js';
+import { reconcileChildrenFast } from '../../modules/utils/domUtils.js';
 import { createTabUpdateScheduler, normalizeTabUpdateOptions } from '../../modules/ui/tab/tabUpdateScheduler.js';
 import { suppressAnchorTitle, restoreAnchorTitle } from '../../modules/ui/hoverTooltip.js';
 

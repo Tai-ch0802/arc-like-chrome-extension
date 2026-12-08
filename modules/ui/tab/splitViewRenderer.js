@@ -5,7 +5,7 @@
  *
  * Pure module: caller provides caches and the per-tab element factory.
  */
-import { reconcileChildrenFast } from './reconcileChildren.js';
+import { reconcileChildrenFast } from '../../utils/domUtils.js';
 
 /**
  * Builds a Map<splitViewId, Tab[]> from the current tab list.

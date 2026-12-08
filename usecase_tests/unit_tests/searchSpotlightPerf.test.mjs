@@ -10,11 +10,11 @@
 
 import {
     compileSearchQueryPlan,
-    highlightText,
-    scoreSearchMatch,
+    findHighlightIntervals,
     extractDomain,
     matchesLowerKeywords,
 } from '../../modules/utils/searchUtils.js';
+import { createHighlightPool, renderPooledHighlight } from '../../modules/utils/domUtils.js';
 
 // Set up Chrome API event emitter helpers before importing stateful modules
 function createChromeEvent() {
@@ -222,63 +222,34 @@ describe('searchUtils — compiled query plans, XSS-safe highlighting, and relev
         expect(plan1.combinedRegex).toBeInstanceOf(RegExp);
     });
 
-    it('highlights single, multi, and overlapping keywords while escaping all XSS payloads', () => {
+    it('highlights single, multi, adjacent, and overlapping keywords via pooled DOM nodes without XSS', () => {
         const maliciousTitle = '<img src=x onerror="alert(\'XSS\')"> & <script>evil()</script>';
         const plan = compileSearchQueryPlan('onerror <script>');
-        const html = highlightText(maliciousTitle, plan, 'title');
+        const container = document.createElement('span');
+        const pool = createHighlightPool();
+        renderPooledHighlight(
+            container,
+            maliciousTitle,
+            findHighlightIntervals(maliciousTitle, plan),
+            pool,
+            'title-match'
+        );
 
-        expect(html).not.toContain('<img');
-        expect(html).not.toContain('<script>');
-        expect(html).toContain('&lt;img src=x ');
-        expect(html).toContain('<mark class="title-match">onerror</mark>');
-        expect(html).toContain('<mark class="title-match">&lt;script&gt;</mark>');
-        expect(html).toContain('&quot;alert(&#039;XSS&#039;)&quot;');
+        expect(container.querySelector('img')).toBeNull();
+        expect(container.querySelector('script')).toBeNull();
+        expect(container.textContent).toBe(maliciousTitle);
+        expect(Array.from(container.querySelectorAll('mark.title-match')).map((m) => m.textContent))
+            .toEqual(['onerror', '<script>']);
 
         // Overlapping multi-keyword merge parity ('ab' + 'bc' -> '<mark>abc</mark>')
         const overlapPlan = compileSearchQueryPlan('ab bc');
-        expect(highlightText('xabcy', overlapPlan, 'title')).toBe('x<mark class="title-match">abc</mark>y');
+        renderPooledHighlight(container, 'xabcy', findHighlightIntervals('xabcy', overlapPlan), pool, 'title-match');
+        expect(container.innerHTML).toBe('x<mark class="title-match">abc</mark>y');
 
-        // Single-keyword URL match class
-        expect(highlightText('sub.github.com', compileSearchQueryPlan('github'), 'url'))
-            .toBe('sub.<mark class="url-match">github</mark>.com');
-    });
-
-    it('enforces strict relevance tier hierarchy in scoreSearchMatch', () => {
-        const q = 'git';
-        const exactTitle = scoreSearchMatch(q, { title: 'git', url: 'https://other.org/x' });
-        const titlePrefix = scoreSearchMatch(q, { title: 'github dashboard', url: 'https://other.org/x' });
-        const wordBoundary = scoreSearchMatch(q, { title: 'awesome-git-tools', url: 'https://other.org/x' });
-        const titleSubstring = scoreSearchMatch(q, { title: 'legitimate guide', url: 'https://other.org/x' });
-        const hostPrefix = scoreSearchMatch(q, { title: 'dashboard', url: 'https://github.com/pulls' });
-        const urlSubstring = scoreSearchMatch(q, { title: 'dashboard', url: 'https://example.com/my-git-repo' });
-        const nonMatch = scoreSearchMatch(q, { title: 'calendar', url: 'https://example.com/events' });
-
-        expect(exactTitle).toBeGreaterThan(titlePrefix);
-        expect(titlePrefix).toBeGreaterThan(wordBoundary);
-        expect(wordBoundary).toBeGreaterThan(titleSubstring);
-        expect(titleSubstring).toBeGreaterThan(hostPrefix);
-        expect(hostPrefix).toBeGreaterThan(urlSubstring);
-        expect(urlSubstring).toBeGreaterThan(0);
-        expect(nonMatch).toBe(0);
-
-        // Multi-word non-adjacent AND matching + active tab boost
-        const multiWordInactive = scoreSearchMatch('github pr', {
-            title: 'GitHub · Fix #42 PR review',
-            url: 'https://github.com/org/repo/pull/42',
-            active: false,
-        });
-        const multiWordActive = scoreSearchMatch('github pr', {
-            title: 'GitHub · Fix #42 PR review',
-            url: 'https://github.com/org/repo/pull/42',
-            active: true,
-            inOriginWindow: true,
-        });
-        expect(multiWordInactive).toBeGreaterThan(0);
-        expect(multiWordActive).toBeGreaterThan(multiWordInactive);
-        expect(scoreSearchMatch('github missingtoken', {
-            title: 'GitHub · Fix #42 PR review',
-            url: 'https://github.com/org/repo/pull/42',
-        })).toBe(0);
+        // Single-keyword URL match class + trailing suffix
+        const urlPlan = compileSearchQueryPlan('github');
+        renderPooledHighlight(container, 'sub.github.com', findHighlightIntervals('sub.github.com', urlPlan), pool, 'url-match', '...');
+        expect(container.innerHTML).toBe('sub.<mark class="url-match">github</mark>.com...');
     });
 
     it('memoizes extractDomain and matchesLowerKeywords accurately', () => {

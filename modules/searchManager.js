@@ -1579,4 +1579,4 @@ function initialize() {
     document.addEventListener('sectionContentRerendered', debouncedRefilter);
 }
 
-export { initialize, handleSearch, filterTabsAndGroups, filterBookmarks, refilterDynamicSections };
+export { initialize, handleSearch, filterTabsAndGroups, filterBookmarks };

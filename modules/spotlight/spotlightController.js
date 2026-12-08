@@ -9,7 +9,7 @@ import { isImageSrc } from '../utils/iconUtils.js';
 import { renderIconEl, hasIcon } from '../icons.js';
 import { recordSearchQuery } from '../searchHistoryStore.js';
 import { initSearchHistoryBar } from '../ui/searchHistoryUI.js';
-import { reconcileChildrenFast } from '../ui/tab/reconcileChildren.js';
+import { reconcileChildrenFast } from '../utils/domUtils.js';
 
 let inputEl = null;
 let resultsEl = null;

@@ -1,18 +1,8 @@
 /**
- * @fileoverview Pure search helpers, compiled query plans, XSS-safe highlighter,
- * and multi-signal relevance scoring (zero DOM, zero Chrome API dependencies).
+ * @fileoverview Pure search helpers, compiled query plans, and highlight interval
+ * computation (zero DOM, zero Chrome API dependencies).
  * @module searchUtils
  */
-
-const HTML_ESCAPE_TEST_RE = /[&<>"']/;
-const HTML_ESCAPE_REPLACE_RE = /[&<>"']/g;
-const HTML_ESCAPE_MAP = {
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#039;',
-};
 
 const REGEXP_SPECIAL_RE = /[.*+?^${}()|[\]\\]/g;
 const TAG_TOKEN_TEST_RE = /(?:^|\s)tag[:：]/i;
@@ -67,17 +57,6 @@ const EMPTY_QUERY_PLAN = Object.freeze({
 });
 
 /**
- * Escapes HTML special characters in a single pass (fast no-op when clean).
- * @param {string} text
- * @returns {string}
- */
-export function escapeHtml(text) {
-    if (typeof text !== 'string' || text.length === 0) return '';
-    if (!HTML_ESCAPE_TEST_RE.test(text)) return text;
-    return text.replace(HTML_ESCAPE_REPLACE_RE, (ch) => HTML_ESCAPE_MAP[ch]);
-}
-
-/**
  * Escapes RegExp metacharacters so user keywords match literally.
  * @param {string} str
  * @returns {string}
@@ -102,23 +81,6 @@ export function matchesLowerKeywords(lowerText, lowerKeywords) {
         if (lowerText.includes(lowerKeywords[i])) return true;
     }
     return false;
-}
-
-/**
- * Fast AND matcher when both haystack and keywords are already lowercased.
- * @param {string} lowerText
- * @param {readonly string[]} lowerKeywords
- * @returns {boolean}
- */
-export function matchesAllLowerKeywords(lowerText, lowerKeywords) {
-    const len = lowerKeywords.length;
-    if (len === 0) return true;
-    if (!lowerText) return false;
-    if (len === 1) return lowerText.includes(lowerKeywords[0]);
-    for (let i = 0; i < len; i++) {
-        if (!lowerText.includes(lowerKeywords[i])) return false;
-    }
-    return true;
 }
 
 /**
@@ -456,40 +418,6 @@ export function findHighlightIntervals(text, matcher) {
 }
 
 /**
- * Highlights matches in text using `<mark>` tags while escaping every matched
- * and unmatched segment via `escapeHtml` (100% XSS-safe).
- * Accepts a `CompiledQueryPlan`, `RegExp[]`, single `RegExp`, or query string.
- *
- * @param {string} text
- * @param {CompiledQueryPlan|RegExp[]|RegExp|string|null|undefined} matcher
- * @param {'title'|'url'} [type='title']
- * @returns {string}
- */
-export function highlightText(text, matcher, type = 'title') {
-    if (typeof text !== 'string' || text.length === 0) return '';
-    const merged = findHighlightIntervals(text, matcher);
-    if (!merged) {
-        return escapeHtml(text);
-    }
-
-    const markClass = type === 'url' ? 'url-match' : 'title-match';
-    let result = '';
-    let lastIndex = 0;
-    for (let i = 0; i < merged.length; i++) {
-        const { start, end } = merged[i];
-        if (start > lastIndex) {
-            result += escapeHtml(text.slice(lastIndex, start));
-        }
-        result += `<mark class="${markClass}">${escapeHtml(text.slice(start, end))}</mark>`;
-        lastIndex = end;
-    }
-    if (lastIndex < text.length) {
-        result += escapeHtml(text.slice(lastIndex));
-    }
-    return result;
-}
-
-/**
  * Checks if a bookmark contains ALL required tags (AND, case-insensitive, exact match).
  * @param {string[]} bookmarkTagNames
  * @param {string[]} requiredTagNames
@@ -526,225 +454,4 @@ export function bookmarkMatchesTags(bookmarkTagNames, requiredTagNames) {
 export function searchScope({ keywords = [], tags = [] } = {}) {
     void keywords;
     return { filterPanelSections: tags.length === 0 };
-}
-
-/**
- * Checks whether a UTF-16 code unit acts as a word boundary separator.
- * Treats ASCII punctuation/whitespace as word boundaries without allocating RegExps.
- * @param {number} code
- * @returns {boolean}
- */
-function isWordBoundaryCode(code) {
-    // 0-9 (48..57), A-Z (65..90), a-z (97..122) are word chars; ASCII non-alnum are boundaries
-    if (code <= 127) {
-        const isDigit = code >= 48 && code <= 57;
-        const isUpper = code >= 65 && code <= 90;
-        const isLower = code >= 97 && code <= 122;
-        return !(isDigit || isUpper || isLower);
-    }
-    // Common CJK/fullwidth punctuation & spaces
-    return code === 0x3000 || (code >= 0x3001 && code <= 0x303f) || (code >= 0xff01 && code <= 0xff0f);
-}
-
-/**
- * Finds the earliest word-boundary match index > 0 of `term` inside `lowerText`, or -1.
- * @param {string} lowerText
- * @param {string} term
- * @param {number} firstIdx
- * @returns {number}
- */
-function findWordBoundaryMatch(lowerText, term, firstIdx) {
-    let idx = firstIdx;
-    while (idx > 0) {
-        if (isWordBoundaryCode(lowerText.charCodeAt(idx - 1))) {
-            return idx;
-        }
-        idx = lowerText.indexOf(term, idx + 1);
-    }
-    return -1;
-}
-
-/**
- * Scores a single lowercase search token against pre-normalized candidate fields.
- * Strict tier hierarchy:
- *   exact title (1000) > title prefix (810..850) > word-boundary prefix (620..700)
- *   > title substring (450..550) > hostname prefix (410..460) > hostname substring (310..350)
- *   > URL substring (150..250) > no match (0).
- *
- * @param {string} q
- * @param {string} lowerTitle
- * @param {string} lowerDomain
- * @param {string} lowerUrl
- * @returns {number}
- */
-function scoreSingleTerm(q, lowerTitle, lowerDomain, lowerUrl) {
-    if (lowerTitle) {
-        if (lowerTitle === q) {
-            return 1000;
-        }
-        const titleIdx = lowerTitle.indexOf(q);
-        if (titleIdx === 0) {
-            return 850 - Math.min(40, lowerTitle.length - q.length);
-        }
-        if (titleIdx > 0) {
-            const boundaryIdx = findWordBoundaryMatch(lowerTitle, q, titleIdx);
-            if (boundaryIdx > 0) {
-                return 700 - Math.min(80, boundaryIdx);
-            }
-            return 550 - Math.min(100, titleIdx);
-        }
-    }
-
-    if (lowerDomain) {
-        if (lowerDomain === q || lowerDomain === `www.${q}`) {
-            return 460;
-        }
-        const domIdx = lowerDomain.indexOf(q);
-        if (domIdx === 0) {
-            return 435 - Math.min(20, lowerDomain.length - q.length);
-        }
-        if (domIdx > 0) {
-            if (lowerDomain.charCodeAt(domIdx - 1) === 46 /* '.' */) {
-                return 420 - Math.min(15, domIdx);
-            }
-            return 350 - Math.min(40, domIdx);
-        }
-    }
-
-    if (lowerUrl) {
-        const urlIdx = lowerUrl.indexOf(q);
-        if (urlIdx >= 0) {
-            return 250 - Math.min(100, urlIdx);
-        }
-    }
-
-    return 0;
-}
-
-/**
- * Zero-allocation fast path for scoring pre-normalized corpus entries with optional
- * branch-and-bound Top-K cutoff (`minBaseScore` skips domain/URL scans when Top-K
- * is already filled with higher-tier title matches).
- *
- * @param {string} lowerQuery
- * @param {readonly string[]} tokens
- * @param {string} lowerTitle
- * @param {string} lowerDomain
- * @param {string} lowerUrl
- * @param {number} [minBaseScore=0]
- * @returns {number}
- */
-export function scoreNormalizedCandidate(lowerQuery, tokens, lowerTitle, lowerDomain, lowerUrl, minBaseScore = 0) {
-    if (!lowerQuery) return 0;
-
-    if (tokens.length <= 1) {
-        // Branch-and-bound cutoff: domain/URL matches never exceed 460; mid-title never exceeds 700
-        if (minBaseScore > 700) {
-            if (!lowerTitle || !lowerTitle.startsWith(lowerQuery)) return 0;
-            return lowerTitle === lowerQuery
-                ? 1000
-                : (850 - Math.min(40, lowerTitle.length - lowerQuery.length));
-        }
-        if (minBaseScore > 460) {
-            if (!lowerTitle) return 0;
-            if (lowerTitle === lowerQuery) return 1000;
-            const titleIdx = lowerTitle.indexOf(lowerQuery);
-            if (titleIdx < 0) return 0;
-            if (titleIdx === 0) return 850 - Math.min(40, lowerTitle.length - lowerQuery.length);
-            const boundaryIdx = findWordBoundaryMatch(lowerTitle, lowerQuery, titleIdx);
-            return boundaryIdx > 0
-                ? (700 - Math.min(80, boundaryIdx))
-                : (550 - Math.min(100, titleIdx));
-        }
-        return scoreSingleTerm(lowerQuery, lowerTitle, lowerDomain, lowerUrl);
-    }
-
-    const phraseScore = scoreSingleTerm(lowerQuery, lowerTitle, lowerDomain, lowerUrl);
-    if (phraseScore > 0) return phraseScore;
-
-    let sum = 0;
-    for (let i = 0; i < tokens.length; i++) {
-        const tokenScore = scoreSingleTerm(tokens[i], lowerTitle, lowerDomain, lowerUrl);
-        if (tokenScore === 0) return 0;
-        sum += tokenScore;
-    }
-    return Math.max(100, Math.round((sum / tokens.length) * 0.88));
-}
-
-/**
- * Multi-signal relevance scorer for Spotlight and search ranking.
- * Supports pre-normalized fields (`lowerTitle`, `lowerUrl`, `lowerDomain` / `_lowerTitle`, `_lowerUrl`, `_domain`)
- * or raw strings (`title`, `url`, `domain`), multi-word AND matching with contiguous phrase priority,
- * and bounded context signals (`active`, `inOriginWindow`, `lastAccessed`, `now`).
- *
- * Returns `0` when the candidate does not match; higher positive numbers indicate stronger relevance.
- *
- * @param {string} query
- * @param {{
- *   title?: string,
- *   url?: string,
- *   domain?: string,
- *   lowerTitle?: string,
- *   lowerUrl?: string,
- *   lowerDomain?: string,
- *   _lowerTitle?: string,
- *   _lowerUrl?: string,
- *   _domain?: string,
- *   active?: boolean,
- *   inOriginWindow?: boolean,
- *   lastAccessed?: number,
- *   now?: number,
- * }} candidate
- * @returns {number}
- */
-export function scoreSearchMatch(query, candidate) {
-    if (typeof query !== 'string' || !candidate) return 0;
-    const q = query.trim().toLowerCase();
-    if (q.length === 0) return 0;
-
-    const lowerTitle = candidate.lowerTitle
-        ?? candidate._lowerTitle
-        ?? (candidate.title ? String(candidate.title).toLowerCase() : '');
-    const lowerUrl = candidate.lowerUrl
-        ?? candidate._lowerUrl
-        ?? (candidate.url ? String(candidate.url).toLowerCase() : '');
-    let lowerDomain = candidate.lowerDomain ?? candidate._domain;
-    if (lowerDomain === undefined) {
-        const rawDomain = candidate.domain !== undefined
-            ? candidate.domain
-            : (candidate.url ? extractDomain(candidate.url) : (lowerUrl ? extractDomain(lowerUrl) : ''));
-        lowerDomain = rawDomain ? String(rawDomain).toLowerCase() : '';
-    }
-
-    let baseScore = scoreSingleTerm(q, lowerTitle, lowerDomain, lowerUrl);
-
-    // Multi-word AND fallback when query contains spaces and didn't match as an exact contiguous phrase
-    if (baseScore === 0 && q.includes(' ')) {
-        const tokens = q.split(/\s+/).filter(Boolean);
-        if (tokens.length > 1) {
-            let sum = 0;
-            for (let i = 0; i < tokens.length; i++) {
-                const tokenScore = scoreSingleTerm(tokens[i], lowerTitle, lowerDomain, lowerUrl);
-                if (tokenScore === 0) return 0;
-                sum += tokenScore;
-            }
-            // Discount slightly relative to contiguous phrase matches of the same tier
-            baseScore = Math.max(100, Math.round((sum / tokens.length) * 0.88));
-        }
-    }
-
-    if (baseScore === 0) return 0;
-
-    // Bounded contextual tie-break / recency signals
-    let bonus = 0;
-    if (candidate.active) bonus += 25;
-    if (candidate.inOriginWindow) bonus += 12;
-    if (typeof candidate.lastAccessed === 'number' && candidate.lastAccessed > 0) {
-        const refNow = typeof candidate.now === 'number' ? candidate.now : Date.now();
-        const ageMs = Math.max(0, refNow - candidate.lastAccessed);
-        if (ageMs <= 5 * 60 * 1000) bonus += 14;
-        else if (ageMs <= 60 * 60 * 1000) bonus += 7;
-    }
-
-    return baseScore + bonus;
 }
