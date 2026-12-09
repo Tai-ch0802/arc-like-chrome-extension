@@ -3,8 +3,8 @@ import * as state from '../stateManager.js';
 import * as modal from '../modalManager.js';
 import { EDIT_ICON_SVG, LINKED_TAB_ICON_SVG, EMPTY_FOLDER_ICON_SVG, PLUS_ICON_SVG, renderIcon } from '../icons.js';
 import { GROUP_COLORS } from './groupColors.js';
-import { highlightText } from '../utils/textUtils.js';
-import { reconcileDOM } from '../utils/domUtils.js';
+import { findHighlightIntervals } from '../utils/searchUtils.js';
+import { reconcileChildrenFast, createHighlightPool, renderPooledHighlight } from '../utils/domUtils.js';
 import * as tagManager from '../bookmark/tagManager.js';
 import { createTagPicker, diffTagSelection } from '../bookmark/tagPicker.js';
 import { showBookmarkContextMenu } from './bookmarkContextMenu.js';
@@ -135,7 +135,7 @@ export async function showLinkedTabsPanel(bookmarkId, refreshBookmarksCallback) 
 }
 
 
-// --- Event Delegation State ---
+// --- Event Delegation & Focus Continuity State ---
 let listenersInitialized = false;
 let listenerAbortController = null;
 let bookmarkContainer = null;
@@ -145,12 +145,56 @@ let currentRefreshCallback = null;
 let currentForceExpandAll = false;
 /** @type {RegExp[]} Current highlight regexes for lazy load */
 let currentHighlightRegexes = [];
+/** @type {HTMLElement|null} Tracks focused element inside bookmark list across caller innerHTML resets */
+let lastFocusedElement = null;
 
 // Shared data access helpers for delegation
 const getBookmarkItem = (el) => el.closest('.bookmark-item');
 const getFolderItem = (el) => el.closest('.bookmark-folder');
 const getLinkedIcon = (el) => el.closest('.linked-tab-icon');
 const getActionBtn = (el) => el.closest('.bookmark-actions button');
+
+// --- Keyed DOM Node Pool & In-Place Reconciler ---
+
+/**
+ * Keyed node cache mapped by `String(node.id)` -> CacheRecord.
+ * Preserves exact HTMLElement instances, SVG icons, and focus states across refreshes
+ * whether or not the caller cleared `container.innerHTML`.
+ * @type {Map<string, Object>}
+ */
+let bookmarkNodeCache = new Map();
+
+/** @type {Map<string, HTMLElement>} Cache for empty folder message elements, keyed by parentId */
+let emptyMsgCache = new Map();
+
+// Cached chevron icon HTML string so folder creation doesn't re-invoke renderIcon template builders repeatedly
+let cachedChevronSvg = null;
+function getChevronSvg() {
+    if (!cachedChevronSvg) {
+        cachedChevronSvg = renderIcon('expand_more', { size: 16 });
+    }
+    return cachedChevronSvg;
+}
+
+export function resetBookmarkCache() {
+    bookmarkRenderGeneration++;
+    bookmarkNodeCache = new Map();
+    emptyMsgCache = new Map();
+    nonHttpHostCache.clear();
+    bookmarkItemTemplate = null;
+    bookmarkItemTemplateLang = null;
+    folderItemTemplate = null;
+    folderItemTemplateLang = null;
+    linkedIconTemplate = null;
+}
+
+/**
+ * Returns the number of currently cached bookmark/folder DOM entries.
+ * @returns {number}
+ */
+export function getBookmarkNodeCacheSize() {
+    return bookmarkNodeCache.size;
+}
 
 /**
  * Resets bookmark listeners. Useful for re-initialization or cleanup.
@@ -163,13 +207,29 @@ export function resetBookmarkListeners() {
     listenersInitialized = false;
     currentRefreshCallback = null;
     bookmarkContainer = null;
+    lastFocusedElement = null;
+}
+
+let bookmarkRenderGeneration = 0;
+
+/**
+ * Returns a monotonic counter incremented on every top-level `#bookmark-list` render
+ * (and cache reset) so `searchManager` can detect when an external `renderBookmarks`
+ * call overwrote the filtered bookmark tree.
+ * @returns {number}
+ */
+export function getBookmarkRenderGeneration() {
+    return bookmarkRenderGeneration;
 }
 
 /**
  * Initializes event listeners on the container using delegation.
  */
 function initBookmarkListeners(container) {
-    if (listenersInitialized) return;
+    if (listenersInitialized && bookmarkContainer === container) return;
+    if (listenerAbortController) {
+        listenerAbortController.abort();
+    }
     listenersInitialized = true;
     bookmarkContainer = container;
     listenerAbortController = new AbortController();
@@ -178,6 +238,23 @@ function initBookmarkListeners(container) {
     const handleRefresh = () => {
         if (currentRefreshCallback) currentRefreshCallback();
     };
+
+    container.addEventListener('focusin', (e) => {
+        if (e.target && e.target !== container) {
+            lastFocusedElement = e.target;
+        }
+    }, { signal });
+
+    container.addEventListener('focusout', (e) => {
+        // Only clear when the target is still connected (genuine user blur to outside).
+        // If `container.innerHTML = ''` detached the node right before `renderBookmarks`,
+        // `e.target.isConnected` is false, allowing `renderBookmarks` to restore focus seamlessly.
+        if (e.target && e.target.isConnected) {
+            if (!e.relatedTarget || !container.contains(e.relatedTarget)) {
+                lastFocusedElement = null;
+            }
+        }
+    }, { signal });
 
     container.addEventListener('click', async (e) => {
         // 0. Handle Tag Dot Click (filter search by that tag)
@@ -190,8 +267,6 @@ function initBookmarkListeners(container) {
                 const token = /\s/.test(name) ? `tag:"${name}"` : `tag:${name}`;
                 const box = document.getElementById('search-box');
                 if (box) {
-                    // 組合而非取代(ISSUE-162 WP6):引擎本就支援多 tag AND 與
-                    // 關鍵字並用;再點同一顆 dot 不重複附加。
                     const cur = box.value.trim();
                     if (!cur.includes(token)) {
                         box.value = cur ? `${cur} ${token}` : token;
@@ -326,7 +401,6 @@ function initBookmarkListeners(container) {
             e.preventDefault();
             e.stopPropagation();
 
-            // Find the closest folder container to get parentId
             const parentContainer = emptyStateBtn.closest('[data-parent-id]');
             const parentId = parentContainer ? parentContainer.dataset.parentId : null;
 
@@ -352,22 +426,27 @@ function initBookmarkListeners(container) {
         const folderItem = getFolderItem(e.target);
         if (folderItem) {
             const id = folderItem.dataset.bookmarkId;
-            const isNowExpanded = !JSON.parse(folderItem.getAttribute('aria-expanded'));
+            const isNowExpanded = folderItem.getAttribute('aria-expanded') !== 'true';
             folderItem.setAttribute('aria-expanded', isNowExpanded.toString());
 
-            const icon = folderItem.querySelector('.bookmark-icon');
+            const cached = bookmarkNodeCache.get(String(id));
+            const icon = cached?.refs?.icon || folderItem.querySelector('.bookmark-icon');
             const content = folderItem.nextElementSibling; // folder-content
 
             if (icon) icon.classList.toggle('is-collapsed', !isNowExpanded);
+            if (cached) {
+                cached.isExpanded = isNowExpanded;
+                cached.sig = ''; // Invalidate cached sig so next render verifies expanded state cleanly
+            }
+
             if (content) {
                 content.style.display = isNowExpanded ? 'block' : 'none';
 
                 if (isNowExpanded) {
                     state.addExpandedFolder(id);
                     // Lazy Load / Render children if empty
-                    if (content.children.length === 0) {
+                    if (!content.firstElementChild) {
                         try {
-                            // 使用 getSubTree 來獲取包含 children 的節點
                             const subtree = await api.getSubTree(id);
                             if (subtree && subtree[0] && subtree[0].children) {
                                 renderBookmarks(subtree[0].children, content, id, currentRefreshCallback, {
@@ -394,7 +473,7 @@ function initBookmarkListeners(container) {
         const bookmarkEl = e.target.closest('.bookmark-item');
         const folderEl = e.target.closest('.bookmark-folder');
         const targetEl = bookmarkEl || folderEl;
-        if (!targetEl) return; // 空白處 → 用瀏覽器預設
+        if (!targetEl) return;
         e.preventDefault();
         const id = targetEl.dataset.bookmarkId;
         const node = await api.getBookmark(id).catch(() => null);
@@ -435,311 +514,667 @@ function initBookmarkListeners(container) {
     }, { signal });
 }
 
-// --- DOM Recycling Cache & Helpers ---
+// --- Fast URL & Signature Helpers ---
 
-/** @type {Map<string, {item: HTMLElement, content: HTMLElement|null}>} Cache for bookmark DOM elements */
-let bookmarkElementsCache = new Map();
+const NON_HTTP_HOST_CACHE_MAX = 256;
+/** @type {Map<string, string>} */
+const nonHttpHostCache = new Map();
 
-/** @type {Map<string, HTMLElement>} Cache for empty folder message elements, keyed by parentId */
-let emptyMsgCache = new Map();
+/**
+ * Extracts hostname from a URL without `new URL()` overhead on standard http(s) URLs,
+ * falling back to cached `new URL(url).hostname` for non-http(s) schemes (e.g. `chrome://settings`).
+ * @param {string} url
+ * @returns {string}
+ */
+function extractFastHostname(url) {
+    if (!url) return '';
+    let start = -1;
+    if (url.startsWith('https://')) start = 8;
+    else if (url.startsWith('http://')) start = 7;
 
-export function resetBookmarkCache() {
-    bookmarkElementsCache = new Map();
-    emptyMsgCache = new Map();
+    if (start !== -1) {
+        let end = url.length;
+        for (let i = start; i < end; i++) {
+            const c = url.charCodeAt(i);
+            if (c === 47 || c === 63 || c === 35) { // / ? #
+                end = i;
+                break;
+            }
+        }
+        const hostPort = url.slice(start, end);
+        if (hostPort && !hostPort.includes('@') && !hostPort.includes('[') && !hostPort.includes(' ')) {
+            const colon = hostPort.indexOf(':');
+            const host = colon === -1 ? hostPort : hostPort.slice(0, colon);
+            if (host) return host.toLowerCase();
+        }
+    }
+
+    const cached = nonHttpHostCache.get(url);
+    if (cached !== undefined) return cached;
+
+    let hostname = '';
+    try {
+        hostname = new URL(url).hostname;
+    } catch {
+        hostname = '';
+    }
+    if (nonHttpHostCache.size >= NON_HTTP_HOST_CACHE_MAX) {
+        const oldestKey = nonHttpHostCache.keys().next().value;
+        nonHttpHostCache.delete(oldestKey);
+    }
+    nonHttpHostCache.set(url, hostname);
+    return hostname;
 }
 
-function updateBookmarkElement(item, node, { highlightRegexes = [] } = {}) {
-    // Update basic attributes
-    if (item.dataset.bookmarkId !== node.id) item.dataset.bookmarkId = node.id;
-
-    let urlPreview = node.url;
-    if (urlPreview && urlPreview.length > 300) {
-        urlPreview = urlPreview.substring(0, 300) + '...';
+function computeHighlightSig(highlightRegexes) {
+    if (!highlightRegexes || highlightRegexes.length === 0) return '';
+    if (highlightRegexes.length === 1) return highlightRegexes[0].source;
+    let out = '';
+    for (let i = 0; i < highlightRegexes.length; i++) {
+        if (i > 0) out += '\x1f';
+        out += highlightRegexes[i].source;
     }
-    const newTitleTooltip = `${node.title}\n${urlPreview}`;
-    if (item.title !== newTitleTooltip) item.title = newTitleTooltip;
+    return out;
+}
 
-    // Update Icon
-    const icon = item.querySelector('.bookmark-icon');
-    if (icon) {
-        let newSrc = 'icons/fallback-favicon.svg';
-        if (node.url && (node.url.startsWith('http') || node.url.startsWith('https'))) {
-            try {
-                const domain = new URL(node.url).hostname;
-                newSrc = `https://www.google.com/s2/favicons?sz=16&domain_url=${domain}`;
-            } catch (error) { }
-        }
-        if (icon.src !== newSrc && !icon.src.endsWith(newSrc)) {
-            icon.src = newSrc;
-        }
+function computeTagsSig(tags) {
+    const len = tags.length;
+    if (len === 0) return '';
+    if (len === 1) {
+        const t = tags[0];
+        return `${t.id}:${t.name}:${t.color}`;
     }
-
-    // Update Title and Highlighting
-    const titleSpan = item.querySelector('.bookmark-title');
-    const titleWrapper = item.querySelector('.bookmark-content-wrapper');
-
-    if (titleSpan) {
-        if (highlightRegexes.length > 0) {
-            const titleHtml = highlightText(node.title, highlightRegexes, 'title');
-            // Only update if changed
-            if (titleSpan.innerHTML !== titleHtml) {
-                titleSpan.innerHTML = titleHtml;
-                titleSpan.dataset.originalText = node.title;
-            }
-        } else {
-            if (titleSpan.dataset.originalText || titleSpan.textContent !== node.title) {
-                titleSpan.textContent = node.title;
-                delete titleSpan.dataset.originalText;
-            }
-        }
+    let out = '';
+    for (let i = 0; i < len; i++) {
+        const t = tags[i];
+        if (i > 0) out += '\x1f';
+        out += `${t.id}:${t.name}:${t.color}`;
     }
-
-    // Domain Match Display Logic
-    // Remove existing domain match
-    const existingDomain = item.querySelector('.matched-domain');
-    if (existingDomain) existingDomain.remove();
-    delete item.dataset.urlMatch;
-    delete item.dataset.matchedDomain;
-
-    if (highlightRegexes.length > 0 && titleWrapper) {
-        const titleMatched = titleSpan && titleSpan.innerHTML.includes('<mark');
-        try {
-            const domain = new URL(node.url).hostname;
-            const domainHtml = highlightText(domain, highlightRegexes, 'url');
-            const domainMatched = domainHtml.includes('<mark');
-
-            if (domainMatched && !titleMatched) {
-                const domainElement = document.createElement('div');
-                domainElement.className = 'matched-domain';
-                domainElement.innerHTML = domainHtml + '...';
-                titleWrapper.appendChild(domainElement);
-                item.dataset.urlMatch = 'true';
-                item.dataset.matchedDomain = domain;
-            }
-        } catch (e) { }
-    }
-
-    // Tag dots — reflect tags assigned to this bookmark.
-    let tagContainer = item.querySelector('.bookmark-tags');
-    const tags = tagManager.getTagsForBookmark(node.id);
-    if (tags.length > 0) {
-        if (!tagContainer) {
-            tagContainer = document.createElement('span');
-            tagContainer.className = 'bookmark-tags';
-            // 放在標題 wrapper 之後、actions 之前
-            const actions = item.querySelector('.bookmark-actions');
-            item.insertBefore(tagContainer, actions);
-        }
-        tagContainer.innerHTML = '';
-        for (const tag of tags) {
-            const dot = document.createElement('span');
-            dot.className = 'bookmark-tag-dot';
-            dot.dataset.color = tag.color;
-            dot.dataset.tagName = tag.name;
-            dot.title = tag.name;
-            tagContainer.appendChild(dot);
-        }
-    } else if (tagContainer) {
-        tagContainer.remove();
-    }
-
-    // Linked Tabs Icon
-    const linkedTabIds = state.getLinkedTabsByBookmarkId(node.id);
-    const linkedIcon = item.querySelector('.linked-tab-icon');
-    if (linkedTabIds.length > 0) {
-        if (!linkedIcon) {
-            const newLinkedIcon = document.createElement('span');
-            newLinkedIcon.className = 'linked-tab-icon';
-            newLinkedIcon.style.marginRight = '8px';
-            newLinkedIcon.innerHTML = LINKED_TAB_ICON_SVG;
-            // Insert before titleWrapper
-            item.insertBefore(newLinkedIcon, titleWrapper);
-            updateLinkedIconTooltip(newLinkedIcon, linkedTabIds.length);
-            newLinkedIcon.setAttribute('role', 'button');
-            newLinkedIcon.setAttribute('tabindex', '0');
-        } else {
-            updateLinkedIconTooltip(linkedIcon, linkedTabIds.length);
-        }
-    } else if (linkedIcon) {
-        linkedIcon.remove();
-    }
+    return out;
 }
 
 function updateLinkedIconTooltip(icon, count) {
-    const label = api.getMessage('linkedTabsIcon') + ' - ' + api.getMessage('linkedTabsTooltip', count.toString());
-    if (icon.getAttribute('aria-label') !== label) {
-        icon.setAttribute('aria-label', label);
-        icon.title = api.getMessage('linkedTabsTooltip', count.toString());
+    const countStr = count.toString();
+    const tooltip = api.getMessage('linkedTabsTooltip', countStr);
+    const label = `${api.getMessage('linkedTabsIcon')} - ${tooltip}`;
+    icon.setAttribute('aria-label', label);
+    icon.title = tooltip;
+}
+
+let bookmarkItemTemplate = null;
+let bookmarkItemTemplateLang = null;
+let folderItemTemplate = null;
+let folderItemTemplateLang = null;
+let linkedIconTemplate = null;
+
+function getLinkedIconTemplate() {
+    if (!linkedIconTemplate) {
+        const span = document.createElement('span');
+        span.className = 'linked-tab-icon';
+        span.style.marginRight = '8px';
+        span.innerHTML = LINKED_TAB_ICON_SVG;
+        span.setAttribute('role', 'button');
+        span.setAttribute('tabindex', '0');
+        linkedIconTemplate = span;
+    }
+    return linkedIconTemplate;
+}
+
+function getBookmarkItemTemplate(uiLang) {
+    if (!bookmarkItemTemplate || bookmarkItemTemplateLang !== uiLang) {
+        const item = document.createElement('div');
+        item.className = 'bookmark-item';
+        item.tabIndex = 0;
+        item.setAttribute('role', 'button');
+
+        const icon = document.createElement('img');
+        icon.className = 'bookmark-icon';
+        icon.alt = '';
+        item.appendChild(icon);
+
+        const title = document.createElement('span');
+        title.className = 'bookmark-title';
+
+        const titleWrapper = document.createElement('div');
+        titleWrapper.className = 'bookmark-content-wrapper';
+        titleWrapper.appendChild(title);
+        item.appendChild(titleWrapper);
+
+        const actionsContainer = document.createElement('div');
+        actionsContainer.className = 'bookmark-actions';
+
+        const editLabel = api.getMessage('editBookmark');
+        const editBtn = document.createElement('button');
+        editBtn.className = 'bookmark-edit-btn';
+        editBtn.innerHTML = EDIT_ICON_SVG;
+        editBtn.tabIndex = -1;
+        editBtn.setAttribute('aria-label', editLabel);
+        editBtn.title = editLabel;
+        editBtn.dataset.action = 'edit-bookmark';
+
+        const deleteLabel = api.getMessage('deleteBookmark');
+        const closeBtn = document.createElement('button');
+        closeBtn.className = 'bookmark-close-btn';
+        closeBtn.textContent = '×';
+        closeBtn.tabIndex = -1;
+        closeBtn.setAttribute('aria-label', deleteLabel);
+        closeBtn.title = deleteLabel;
+        closeBtn.dataset.action = 'delete-bookmark';
+
+        actionsContainer.appendChild(editBtn);
+        actionsContainer.appendChild(closeBtn);
+        item.appendChild(actionsContainer);
+
+        bookmarkItemTemplate = item;
+        bookmarkItemTemplateLang = uiLang;
+    }
+    return bookmarkItemTemplate;
+}
+
+function updatePooledSingleText(textNode, val) {
+    if (textNode._val !== val) {
+        textNode.nodeValue = val;
+        textNode._val = val;
     }
 }
 
-function createBookmarkItem(node, options) {
-    const item = document.createElement('div');
-    item.className = 'bookmark-item';
-    item.tabIndex = 0;
-    item.setAttribute('role', 'button');
-
-    const icon = document.createElement('img');
-    icon.className = 'bookmark-icon';
-    icon.alt = "";
-    item.appendChild(icon); // Src set in update
-
-    const title = document.createElement('span');
-    title.className = 'bookmark-title';
-
-    const titleWrapper = document.createElement('div');
-    titleWrapper.className = 'bookmark-content-wrapper';
-    titleWrapper.appendChild(title);
-    item.appendChild(titleWrapper);
-
-    const actionsContainer = document.createElement('div');
-    actionsContainer.className = 'bookmark-actions';
-
-    const editBtn = document.createElement('button');
-    editBtn.className = 'bookmark-edit-btn';
-    editBtn.innerHTML = EDIT_ICON_SVG;
-    editBtn.tabIndex = -1;
-    editBtn.setAttribute('aria-label', api.getMessage('editBookmark'));
-    editBtn.title = api.getMessage('editBookmark');
-    editBtn.dataset.action = 'edit-bookmark';
-
-    const closeBtn = document.createElement('button');
-    closeBtn.className = 'bookmark-close-btn';
-    closeBtn.textContent = '×';
-    closeBtn.tabIndex = -1;
-    closeBtn.setAttribute('aria-label', api.getMessage('deleteBookmark'));
-    closeBtn.title = api.getMessage('deleteBookmark');
-    closeBtn.dataset.action = 'delete-bookmark';
-
-    actionsContainer.appendChild(editBtn);
-    actionsContainer.appendChild(closeBtn);
-    item.appendChild(actionsContainer);
-
-    updateBookmarkElement(item, node, options);
-    return item;
-}
-
-function getOrCreateBookmarkElement(node, options) {
-    const cacheKey = `bookmark_${node.id}`;
-    const cached = bookmarkElementsCache.get(cacheKey);
-    if (cached && cached.item) {
-        updateBookmarkElement(cached.item, node, options);
-        return cached.item;
-    }
-    const item = createBookmarkItem(node, options);
-    bookmarkElementsCache.set(cacheKey, { item, content: null });
-    return item;
-}
-
-function updateFolderElement(item, node, { forceExpandAll = false, highlightRegexes = [] } = {}) {
-    if (item.dataset.bookmarkId !== node.id) item.dataset.bookmarkId = node.id;
-    if (item.title !== node.title) item.title = node.title;
-
-    const isExpanded = forceExpandAll || state.isFolderExpanded(node.id);
-    if (item.getAttribute('aria-expanded') !== isExpanded.toString()) {
-        item.setAttribute('aria-expanded', isExpanded.toString());
-        const icon = item.querySelector('.bookmark-icon');
-        if (icon) icon.classList.toggle('is-collapsed', !isExpanded);
-    }
-
-    const titleSpan = item.querySelector('.bookmark-title');
-    if (titleSpan) {
-        if (highlightRegexes.length > 0) {
-            const titleHtml = highlightText(node.title, highlightRegexes, 'title');
-            if (titleSpan.innerHTML !== titleHtml) {
-                titleSpan.innerHTML = titleHtml;
-                titleSpan.dataset.originalText = node.title;
+function clearPooledTitleHighlight(titleEl, pool, plainText, forceWrite) {
+    if (pool.mountedCount > 0 || pool.hasOrigAttr) {
+        if (pool.texts.length > 0 && titleEl.firstChild === pool.texts[0]) {
+            while (titleEl.lastChild && titleEl.lastChild !== pool.texts[0]) {
+                titleEl.removeChild(titleEl.lastChild);
             }
+            updatePooledSingleText(pool.texts[0], plainText);
         } else {
-            if (titleSpan.dataset.originalText || titleSpan.textContent !== node.title) {
-                titleSpan.textContent = node.title;
-                delete titleSpan.dataset.originalText;
-            }
+            titleEl.textContent = plainText;
+        }
+        if (pool.hasOrigAttr) {
+            titleEl.removeAttribute('data-original-text');
+            pool.hasOrigAttr = false;
+        }
+        pool.mountedCount = 0;
+    } else if (forceWrite) {
+        if (pool.texts.length > 0 && titleEl.firstChild === pool.texts[0] && titleEl.lastChild === pool.texts[0]) {
+            updatePooledSingleText(pool.texts[0], plainText);
+        } else {
+            titleEl.textContent = plainText;
         }
     }
 }
 
-function createFolderItem(node, options) {
-    const folderItem = document.createElement('div');
-    folderItem.className = 'bookmark-folder';
-    folderItem.tabIndex = 0;
-    folderItem.setAttribute('role', 'button');
-
-    const icon = document.createElement('span');
-    icon.className = 'bookmark-icon is-chevron';
-    icon.innerHTML = renderIcon('expand_more', { size: 16 });
-    // 收合狀態(is-collapsed)由 updateFolderElement 依 aria-expanded 設定
-    folderItem.appendChild(icon);
-
-    const title = document.createElement('span');
-    title.className = 'bookmark-title';
-    folderItem.appendChild(title);
-
-    const actionsContainer = document.createElement('div');
-    actionsContainer.className = 'bookmark-actions';
-
-    const editBtn = document.createElement('button');
-    editBtn.className = 'bookmark-edit-btn';
-    editBtn.innerHTML = EDIT_ICON_SVG;
-    editBtn.tabIndex = -1;
-    editBtn.setAttribute('aria-label', api.getMessage('editFolder'));
-    editBtn.title = api.getMessage('editFolder');
-    editBtn.dataset.action = 'edit-folder';
-
-    const addFolderBtn = document.createElement('button');
-    addFolderBtn.className = 'add-folder-btn';
-    addFolderBtn.textContent = '+';
-    addFolderBtn.tabIndex = -1;
-    addFolderBtn.setAttribute('aria-label', api.getMessage('addFolder'));
-    addFolderBtn.title = api.getMessage('addFolder');
-    addFolderBtn.dataset.action = 'add-folder';
-
-    const closeBtn = document.createElement('button');
-    closeBtn.className = 'bookmark-close-btn';
-    closeBtn.textContent = '×';
-    closeBtn.tabIndex = -1;
-    closeBtn.setAttribute('aria-label', api.getMessage('deleteFolder'));
-    closeBtn.title = api.getMessage('deleteFolder');
-    closeBtn.dataset.action = 'delete-folder';
-
-    actionsContainer.appendChild(editBtn);
-    actionsContainer.appendChild(addFolderBtn);
-    actionsContainer.appendChild(closeBtn);
-    folderItem.appendChild(actionsContainer);
-
-    updateFolderElement(folderItem, node, options);
-    return folderItem;
+function hideBookmarkDomainBadge(item, record) {
+    const { refs } = record;
+    if (refs.domainEl) {
+        if (refs.domainEl.parentNode) {
+            refs.domainEl.remove();
+        }
+        if (refs.domainEl.firstChild) {
+            refs.domainEl.replaceChildren();
+        }
+        record.domainPool.mountedCount = 0;
+    }
+    if (record.hasUrlMatchAttr) {
+        item.removeAttribute('data-url-match');
+        item.removeAttribute('data-matched-domain');
+        record.hasUrlMatchAttr = false;
+    }
 }
 
-function getOrCreateFolderElement(node, options) {
-    const cacheKey = `folder_${node.id}`;
-    let cached = bookmarkElementsCache.get(cacheKey);
+function createBookmarkCacheRecord(idStr, uiLang) {
+    const item = getBookmarkItemTemplate(uiLang).cloneNode(true);
+    item.dataset.bookmarkId = idStr;
 
-    let item, content;
+    const icon = item.firstChild;
+    const titleWrapper = icon.nextSibling;
+    const title = titleWrapper.firstChild;
+    const actionsContainer = titleWrapper.nextSibling;
+    const editBtn = actionsContainer.firstChild;
+    const closeBtn = editBtn.nextSibling;
 
-    if (cached && cached.item) {
-        updateFolderElement(cached.item, node, options);
-        item = cached.item;
-        content = cached.content;
-    } else {
-        item = createFolderItem(node, options);
+    return {
+        isFolder: false,
+        nodeId: idStr,
+        item,
+        content: null,
+        sig: '',
+        title: null,
+        url: null,
+        domain: '',
+        faviconSrc: '',
+        titleMatched: false,
+        hasUrlMatchAttr: false,
+        linkedCount: 0,
+        tagsSig: '',
+        highlightSig: null,
+        uiLang,
+        titlePool: createHighlightPool(),
+        domainPool: createHighlightPool(),
+        refs: {
+            icon,
+            title,
+            titleWrapper,
+            actions: actionsContainer,
+            editBtn,
+            closeBtn,
+            domainEl: null,
+            tagContainer: null,
+            linkedIcon: null,
+        }
+    };
+}
+
+function patchBookmarkRecord(record, node, highlightRegexes, highlightSig, uiLang) {
+    const idStr = record.nodeId;
+    const nodeTitle = node.title || '';
+    const nodeUrl = node.url || '';
+    const linkedTabIds = state.getLinkedTabsByBookmarkId(idStr);
+    const linkedCount = linkedTabIds.length;
+    const tags = tagManager.getTagsForBookmark(idStr);
+    const tagsSig = computeTagsSig(tags);
+
+    const sig = `${nodeTitle}\x1e${nodeUrl}\x1e${linkedCount}\x1e${tagsSig}\x1e${highlightSig}\x1e${uiLang}`;
+    if (record.sig === sig) {
+        return record.item;
     }
 
-    if (!content) {
-        content = document.createElement('div');
-        content.className = 'folder-content';
+    const { item, refs } = record;
+    const titleChanged = record.title !== nodeTitle;
+    const urlChanged = record.url !== nodeUrl;
+    const highlightChanged = record.highlightSig !== highlightSig;
+    const langChanged = record.uiLang !== uiLang;
+
+    if (langChanged) {
+        const editLabel = api.getMessage('editBookmark');
+        refs.editBtn.setAttribute('aria-label', editLabel);
+        refs.editBtn.title = editLabel;
+        const deleteLabel = api.getMessage('deleteBookmark');
+        refs.closeBtn.setAttribute('aria-label', deleteLabel);
+        refs.closeBtn.title = deleteLabel;
     }
 
-    const isExpanded = options.forceExpandAll || state.isFolderExpanded(node.id);
-    content.style.display = isExpanded ? 'block' : 'none';
-    content.dataset.parentId = node.id;
+    // 1. Tooltip (title + truncated URL)
+    if (titleChanged || urlChanged) {
+        const urlPreview = nodeUrl.length > 300 ? `${nodeUrl.substring(0, 300)}...` : nodeUrl;
+        item.title = `${nodeTitle}\n${urlPreview}`;
+    }
 
-    bookmarkElementsCache.set(cacheKey, { item, content });
-    return { item, content };
+    // 2. Favicon & cached hostname
+    if (urlChanged) {
+        const domain = extractFastHostname(nodeUrl);
+        record.domain = domain;
+        const isHttpUrl = nodeUrl.startsWith('https://') || nodeUrl.startsWith('http://');
+        const newSrc = (isHttpUrl && domain)
+            ? `https://www.google.com/s2/favicons?sz=16&domain_url=${domain}`
+            : 'icons/fallback-favicon.svg';
+        if (record.faviconSrc !== newSrc) {
+            refs.icon.src = newSrc;
+            record.faviconSrc = newSrc;
+        }
+    }
+
+    // 3. Title & Highlight (Zero innerHTML via reusable Text/<mark> node pool)
+    if (titleChanged || highlightChanged) {
+        if (highlightSig) {
+            const intervals = findHighlightIntervals(nodeTitle, highlightRegexes);
+            if (intervals) {
+                renderPooledHighlight(refs.title, nodeTitle, intervals, record.titlePool, 'title-match');
+                if (!record.titlePool.hasOrigAttr || titleChanged) {
+                    refs.title.setAttribute('data-original-text', nodeTitle);
+                    record.titlePool.hasOrigAttr = true;
+                }
+                record.titleMatched = true;
+            } else {
+                clearPooledTitleHighlight(refs.title, record.titlePool, nodeTitle, titleChanged);
+                record.titleMatched = false;
+            }
+        } else {
+            clearPooledTitleHighlight(refs.title, record.titlePool, nodeTitle, titleChanged);
+            record.titleMatched = false;
+        }
+    }
+
+    // 4. Domain match subtitle during active search (Zero innerHTML via reusable Text/<mark> node pool)
+    if (highlightChanged || urlChanged || titleChanged) {
+        if (highlightSig && record.domain && !record.titleMatched) {
+            const domainIntervals = findHighlightIntervals(record.domain, highlightRegexes);
+            if (domainIntervals) {
+                if (!refs.domainEl) {
+                    const domainElement = document.createElement('div');
+                    domainElement.className = 'matched-domain';
+                    refs.domainEl = domainElement;
+                    record.domainPool.mountedCount = 0;
+                }
+                if (!refs.domainEl.parentNode) {
+                    refs.titleWrapper.appendChild(refs.domainEl);
+                }
+                renderPooledHighlight(refs.domainEl, record.domain, domainIntervals, record.domainPool, 'url-match', '...');
+                if (!record.hasUrlMatchAttr || urlChanged) {
+                    item.setAttribute('data-url-match', 'true');
+                    item.setAttribute('data-matched-domain', record.domain);
+                    record.hasUrlMatchAttr = true;
+                }
+            } else {
+                hideBookmarkDomainBadge(item, record);
+            }
+        } else {
+            hideBookmarkDomainBadge(item, record);
+        }
+    }
+
+    // 5. Tag dots (in-place update only when tag assignment/color/name changed)
+    if (record.tagsSig !== tagsSig) {
+        if (tags.length > 0) {
+            let tagContainer = refs.tagContainer;
+            if (!tagContainer) {
+                tagContainer = document.createElement('span');
+                tagContainer.className = 'bookmark-tags';
+                item.insertBefore(tagContainer, refs.actions);
+                refs.tagContainer = tagContainer;
+            } else {
+                tagContainer.replaceChildren();
+            }
+            for (let i = 0; i < tags.length; i++) {
+                const tag = tags[i];
+                const dot = document.createElement('span');
+                dot.className = 'bookmark-tag-dot';
+                dot.dataset.color = tag.color;
+                dot.dataset.tagName = tag.name;
+                dot.title = tag.name;
+                tagContainer.appendChild(dot);
+            }
+        } else if (refs.tagContainer) {
+            refs.tagContainer.remove();
+            refs.tagContainer = null;
+        }
+    }
+
+    // 6. Linked Tabs Badge
+    if (record.linkedCount !== linkedCount || (linkedCount > 0 && langChanged)) {
+        if (linkedCount > 0) {
+            if (!refs.linkedIcon) {
+                const newLinkedIcon = getLinkedIconTemplate().cloneNode(true);
+                item.insertBefore(newLinkedIcon, refs.titleWrapper);
+                refs.linkedIcon = newLinkedIcon;
+            }
+            updateLinkedIconTooltip(refs.linkedIcon, linkedCount);
+        } else if (refs.linkedIcon) {
+            refs.linkedIcon.remove();
+            refs.linkedIcon = null;
+        }
+    }
+
+    record.sig = sig;
+    record.title = nodeTitle;
+    record.url = nodeUrl;
+    record.linkedCount = linkedCount;
+    record.tagsSig = tagsSig;
+    record.highlightSig = highlightSig;
+    record.uiLang = uiLang;
+
+    return item;
+}
+
+function getOrCreateBookmarkElement(node, highlightRegexes, highlightSig, uiLang) {
+    const idStr = String(node.id);
+    let record = bookmarkNodeCache.get(idStr);
+    if (!record || record.isFolder) {
+        record = createBookmarkCacheRecord(idStr, uiLang);
+        bookmarkNodeCache.set(idStr, record);
+    }
+    return patchBookmarkRecord(record, node, highlightRegexes, highlightSig, uiLang);
+}
+
+function getFolderItemTemplate(uiLang) {
+    if (!folderItemTemplate || folderItemTemplateLang !== uiLang) {
+        const folderItem = document.createElement('div');
+        folderItem.className = 'bookmark-folder';
+        folderItem.tabIndex = 0;
+        folderItem.setAttribute('role', 'button');
+
+        const icon = document.createElement('span');
+        icon.className = 'bookmark-icon is-chevron';
+        icon.innerHTML = getChevronSvg();
+        folderItem.appendChild(icon);
+
+        const title = document.createElement('span');
+        title.className = 'bookmark-title';
+        folderItem.appendChild(title);
+
+        const actionsContainer = document.createElement('div');
+        actionsContainer.className = 'bookmark-actions';
+
+        const editFolderLabel = api.getMessage('editFolder');
+        const editBtn = document.createElement('button');
+        editBtn.className = 'bookmark-edit-btn';
+        editBtn.innerHTML = EDIT_ICON_SVG;
+        editBtn.tabIndex = -1;
+        editBtn.setAttribute('aria-label', editFolderLabel);
+        editBtn.title = editFolderLabel;
+        editBtn.dataset.action = 'edit-folder';
+
+        const addFolderLabel = api.getMessage('addFolder');
+        const addFolderBtn = document.createElement('button');
+        addFolderBtn.className = 'add-folder-btn';
+        addFolderBtn.textContent = '+';
+        addFolderBtn.tabIndex = -1;
+        addFolderBtn.setAttribute('aria-label', addFolderLabel);
+        addFolderBtn.title = addFolderLabel;
+        addFolderBtn.dataset.action = 'add-folder';
+
+        const deleteFolderLabel = api.getMessage('deleteFolder');
+        const closeBtn = document.createElement('button');
+        closeBtn.className = 'bookmark-close-btn';
+        closeBtn.textContent = '×';
+        closeBtn.tabIndex = -1;
+        closeBtn.setAttribute('aria-label', deleteFolderLabel);
+        closeBtn.title = deleteFolderLabel;
+        closeBtn.dataset.action = 'delete-folder';
+
+        actionsContainer.appendChild(editBtn);
+        actionsContainer.appendChild(addFolderBtn);
+        actionsContainer.appendChild(closeBtn);
+        folderItem.appendChild(actionsContainer);
+
+        folderItemTemplate = folderItem;
+        folderItemTemplateLang = uiLang;
+    }
+    return folderItemTemplate;
+}
+
+function createFolderCacheRecord(idStr, uiLang) {
+    const folderItem = getFolderItemTemplate(uiLang).cloneNode(true);
+    folderItem.dataset.bookmarkId = idStr;
+
+    const icon = folderItem.firstChild;
+    const title = icon.nextSibling;
+    const actionsContainer = title.nextSibling;
+    const editBtn = actionsContainer.firstChild;
+    const addFolderBtn = editBtn.nextSibling;
+    const closeBtn = addFolderBtn.nextSibling;
+
+    const content = document.createElement('div');
+    content.className = 'folder-content';
+    content.dataset.parentId = idStr;
+
+    return {
+        isFolder: true,
+        nodeId: idStr,
+        item: folderItem,
+        content,
+        sig: '',
+        title: null,
+        isExpanded: null,
+        childCount: -1,
+        highlightSig: null,
+        uiLang,
+        titlePool: createHighlightPool(),
+        refs: {
+            icon,
+            title,
+            actions: actionsContainer,
+            editBtn,
+            addFolderBtn,
+            closeBtn,
+        }
+    };
+}
+
+function getOrCreateFolderElement(node, isExpanded, highlightRegexes, highlightSig, uiLang) {
+    const idStr = String(node.id);
+    let record = bookmarkNodeCache.get(idStr);
+    if (!record || !record.isFolder) {
+        record = createFolderCacheRecord(idStr, uiLang);
+        bookmarkNodeCache.set(idStr, record);
+    }
+
+    const nodeTitle = node.title || '';
+    const childCount = Array.isArray(node.children) ? node.children.length : -1;
+    const sig = `${nodeTitle}\x1e${isExpanded ? 1 : 0}\x1e${childCount}\x1e${highlightSig}\x1e${uiLang}`;
+
+    if (record.sig !== sig) {
+        const { item, content, refs } = record;
+        const titleChanged = record.title !== nodeTitle;
+
+        if (record.uiLang !== uiLang) {
+            const editFolderLabel = api.getMessage('editFolder');
+            refs.editBtn.setAttribute('aria-label', editFolderLabel);
+            refs.editBtn.title = editFolderLabel;
+            const addFolderLabel = api.getMessage('addFolder');
+            refs.addFolderBtn.setAttribute('aria-label', addFolderLabel);
+            refs.addFolderBtn.title = addFolderLabel;
+            const deleteFolderLabel = api.getMessage('deleteFolder');
+            refs.closeBtn.setAttribute('aria-label', deleteFolderLabel);
+            refs.closeBtn.title = deleteFolderLabel;
+        }
+
+        if (titleChanged) {
+            item.title = nodeTitle;
+        }
+        if (record.childCount !== childCount) {
+            if (childCount >= 0) {
+                item.dataset.childCount = String(childCount);
+            } else if (item.dataset.childCount !== undefined) {
+                delete item.dataset.childCount;
+            }
+        }
+
+        if (record.isExpanded !== isExpanded) {
+            item.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
+            refs.icon.classList.toggle('is-collapsed', !isExpanded);
+            content.style.display = isExpanded ? 'block' : 'none';
+        }
+
+        if (titleChanged || record.highlightSig !== highlightSig) {
+            if (highlightSig) {
+                const intervals = findHighlightIntervals(nodeTitle, highlightRegexes);
+                if (intervals) {
+                    renderPooledHighlight(refs.title, nodeTitle, intervals, record.titlePool, 'title-match');
+                    if (!record.titlePool.hasOrigAttr || titleChanged) {
+                        refs.title.setAttribute('data-original-text', nodeTitle);
+                        record.titlePool.hasOrigAttr = true;
+                    }
+                } else {
+                    clearPooledTitleHighlight(refs.title, record.titlePool, nodeTitle, titleChanged);
+                }
+            } else {
+                clearPooledTitleHighlight(refs.title, record.titlePool, nodeTitle, titleChanged);
+            }
+        }
+
+        record.sig = sig;
+        record.title = nodeTitle;
+        record.isExpanded = isExpanded;
+        record.childCount = childCount;
+        record.highlightSig = highlightSig;
+        record.uiLang = uiLang;
+    }
+
+    return record;
+}
+
+/**
+ * Collects all alive node IDs recursively from a bookmark tree array for O(N) stale-cache pruning.
+ * @param {Array} nodes
+ * @param {Set<string>} aliveIds
+ */
+function collectTreeNodeIds(nodes, aliveIds) {
+    for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        aliveIds.add(String(n.id));
+        if (n.children && n.children.length > 0) {
+            collectTreeNodeIds(n.children, aliveIds);
+        }
+    }
+}
+
+/**
+ * Internal recursive renderer carrying precomputed `highlightSig` and `uiLang`
+ * so per-node reconciliation performs zero redundant array mapping or storage checks.
+ */
+function renderBookmarksInternal(bookmarkNodes, container, parentId, refreshBookmarksCallback, forceExpandAll, highlightRegexes, highlightSig, uiLang) {
+    const parentIdStr = String(parentId);
+    if (container.dataset.parentId !== parentIdStr) {
+        container.dataset.parentId = parentIdStr;
+    }
+
+    if (!bookmarkNodes || bookmarkNodes.length === 0) {
+        let emptyMsg = emptyMsgCache.get(parentIdStr);
+        if (!emptyMsg) {
+            emptyMsg = document.createElement('div');
+            emptyMsg.className = 'empty-folder-state';
+
+            const msgRow = document.createElement('div');
+            msgRow.className = 'empty-folder-message';
+            msgRow.innerHTML = EMPTY_FOLDER_ICON_SVG;
+            const msgSpan = document.createElement('span');
+            msgSpan.textContent = api.getMessage('emptyFolder') || 'Folder is empty';
+            msgRow.appendChild(msgSpan);
+
+            const actionBtn = document.createElement('button');
+            actionBtn.className = 'empty-state-action-btn';
+            actionBtn.dataset.action = 'add-current-tab';
+            actionBtn.innerHTML = PLUS_ICON_SVG;
+            const actionSpan = document.createElement('span');
+            actionSpan.textContent = api.getMessage('addCurrentTab') || 'Add Current Tab';
+            actionBtn.appendChild(actionSpan);
+
+            emptyMsg.appendChild(msgRow);
+            emptyMsg.appendChild(actionBtn);
+            emptyMsgCache.set(parentIdStr, emptyMsg);
+        }
+        reconcileChildrenFast(container, [emptyMsg]);
+        return;
+    }
+
+    const newChildren = [];
+
+    for (let i = 0; i < bookmarkNodes.length; i++) {
+        const node = bookmarkNodes[i];
+        if (node.url) {
+            const item = getOrCreateBookmarkElement(node, highlightRegexes, highlightSig, uiLang);
+            newChildren.push(item);
+        } else if (node.children || !('url' in node)) {
+            const isExpanded = forceExpandAll || state.isFolderExpanded(node.id);
+            const { item, content } = getOrCreateFolderElement(node, isExpanded, highlightRegexes, highlightSig, uiLang);
+
+            if (isExpanded && node.children) {
+                renderBookmarksInternal(node.children, content, node.id, refreshBookmarksCallback, forceExpandAll, highlightRegexes, highlightSig, uiLang);
+            } else if (content.firstChild) {
+                // Collapsed folder: lazily detach stale subtree nodes (e.g. from a prior forceExpandAll search
+                // with <mark> highlights) while keeping their HTMLElements alive in `bookmarkNodeCache`.
+                content.replaceChildren();
+            }
+
+            newChildren.push(item);
+            newChildren.push(content);
+        }
+    }
+
+    reconcileChildrenFast(container, newChildren);
 }
 
 export function renderBookmarks(bookmarkNodes, container, parentId, refreshBookmarksCallback, options = {}) {
-    if (!listenersInitialized && container.id === 'bookmark-list') {
+    if (container.id === 'bookmark-list' && (!listenersInitialized || bookmarkContainer !== container)) {
         initBookmarkListeners(container);
     }
 
@@ -748,65 +1183,64 @@ export function renderBookmarks(bookmarkNodes, container, parentId, refreshBookm
 
     if (typeof options === 'boolean') {
         forceExpandAll = options;
-    } else {
-        forceExpandAll = options.forceExpandAll || false;
+    } else if (options) {
+        forceExpandAll = Boolean(options.forceExpandAll);
         highlightRegexes = options.highlightRegexes || [];
     }
 
-    // Construct options object for recursive calls
-    const currentOptions = { forceExpandAll, highlightRegexes };
-
-    // Only update callback if it's the root render
-    if (parentId === '1' || container.id === 'bookmark-list') {
+    const isSubfolderContent = Boolean(container.classList && container.classList.contains('folder-content'));
+    const isRootRender = !isSubfolderContent && (container.id === 'bookmark-list' || String(parentId) === '1');
+    if (isRootRender) {
+        bookmarkRenderGeneration++;
         currentRefreshCallback = refreshBookmarksCallback;
         currentForceExpandAll = forceExpandAll;
         currentHighlightRegexes = highlightRegexes;
     }
 
-    container.dataset.parentId = parentId;
+    // Capture focus continuity target prior to reconciliation (covers both in-place updates
+    // and legacy callers that ran `container.innerHTML = ''` synchronously before `renderBookmarks`).
+    const focusCandidate = isRootRender ? lastFocusedElement : null;
 
-    if (bookmarkNodes.length === 0) {
-        let emptyMsg = emptyMsgCache.get(parentId);
-        if (!emptyMsg) {
-            emptyMsg = document.createElement('div');
-            emptyMsg.className = 'empty-folder-state';
-            emptyMsg.innerHTML = `
-                <div class="empty-folder-message">
-                    ${EMPTY_FOLDER_ICON_SVG}<span>${api.getMessage("emptyFolder") || 'Folder is empty'}</span>
-                </div>
-                <button class="empty-state-action-btn" data-action="add-current-tab">
-                    ${PLUS_ICON_SVG}<span>${api.getMessage("addCurrentTab") || 'Add Current Tab'}</span>
-                </button>
-            `;
-            emptyMsgCache.set(parentId, emptyMsg);
+    const highlightSig = computeHighlightSig(highlightRegexes);
+    const uiLang = state.getUiLanguage();
+
+    renderBookmarksInternal(
+        bookmarkNodes || [],
+        container,
+        parentId,
+        refreshBookmarksCallback,
+        forceExpandAll,
+        highlightRegexes,
+        highlightSig,
+        uiLang
+    );
+
+    // Prune stale deleted bookmark/folder nodes after an unfiltered top-level render
+    // (Skip pruning during `forceExpandAll` / search renders so non-matching cached nodes stay warm!)
+    if (isRootRender && !forceExpandAll && !highlightSig && bookmarkNodeCache.size > 0) {
+        const aliveIds = new Set();
+        if (Array.isArray(bookmarkNodes)) {
+            collectTreeNodeIds(bookmarkNodes, aliveIds);
         }
-        reconcileDOM(container, [emptyMsg]);
-        return;
+        for (const cachedId of bookmarkNodeCache.keys()) {
+            if (!aliveIds.has(cachedId)) {
+                bookmarkNodeCache.delete(cachedId);
+            }
+        }
+        for (const cachedParentId of emptyMsgCache.keys()) {
+            if (cachedParentId !== '1' && !aliveIds.has(cachedParentId)) {
+                emptyMsgCache.delete(cachedParentId);
+            }
+        }
     }
 
-    const newChildren = [];
-
-    bookmarkNodes.forEach(node => {
-        if (node.url) { // It's a bookmark
-            const item = getOrCreateBookmarkElement(node, currentOptions);
-            newChildren.push(item);
-        } else if (node.children) { // It's a folder
-            const { item, content } = getOrCreateFolderElement(node, currentOptions);
-
-            const isExpanded = currentOptions.forceExpandAll || state.isFolderExpanded(node.id);
-            if (isExpanded && node.children) {
-                renderBookmarks(node.children, content, node.id, refreshBookmarksCallback, currentOptions);
-            } else if (content.children.length > 0) {
-                // 收合的資料夾若殘留先前 forceExpandAll 搜尋渲染的子節點(含 <mark> 高亮),
-                // 在此清空,讓下次展開時 lazy-load 重新渲染為無高亮列。否則清除搜尋後再展開
-                // 該資料夾會顯示舊高亮殘影/卡在過濾狀態(因 lazy-load guard 見到殘留節點而不重繪)。
-                content.replaceChildren();
-            }
-
-            newChildren.push(item);
-            newChildren.push(content);
+    // Restore focus if a caller wiped `container.innerHTML` synchronously before `renderBookmarks`
+    // and the previously focused cached element was re-attached into the live document.
+    if (focusCandidate && document.activeElement === document.body) {
+        if (focusCandidate.isConnected && container.contains(focusCandidate)) {
+            focusCandidate.focus({ preventScroll: true });
+        } else {
+            lastFocusedElement = null;
         }
-    });
-
-    reconcileDOM(container, newChildren);
+    }
 }

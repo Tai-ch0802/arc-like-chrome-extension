@@ -1,13 +1,48 @@
 // --- Reading List Renderer Module ---
-// UI rendering for Reading List items
+// UI rendering for Reading List items with keyed O(N) DOM reconciliation
 
 import * as api from '../apiManager.js';
 import * as prefs from '../prefs/prefsStore.js';
 import * as readingListManager from '../readingListManager.js';
 import * as modalManager from '../modalManager.js';
 import { CHECK_ICON_SVG, CLOCK_ICON_SVG, PLUS_ICON_SVG } from '../icons.js';
-import { reconcileDOM } from '../utils/domUtils.js';
+import { reconcileChildrenFast } from '../utils/domUtils.js';
 import { getSummary as readSummary } from '../readingList/summaryStore.js';
+
+/**
+ * Extracts hostname from an http(s) URL without `new URL()` overhead on standard URLs.
+ * @param {string} url
+ * @returns {string}
+ */
+function extractFastHostname(url) {
+    if (!url) return '';
+    let start = -1;
+    if (url.startsWith('https://')) start = 8;
+    else if (url.startsWith('http://')) start = 7;
+
+    if (start !== -1) {
+        let end = url.length;
+        for (let i = start; i < end; i++) {
+            const c = url.charCodeAt(i);
+            if (c === 47 || c === 63 || c === 35) {
+                end = i;
+                break;
+            }
+        }
+        const hostPort = url.slice(start, end);
+        if (hostPort && !hostPort.includes('@') && !hostPort.includes('[') && !hostPort.includes(' ')) {
+            const colon = hostPort.indexOf(':');
+            const host = colon === -1 ? hostPort : hostPort.slice(0, colon);
+            if (host) return host.toLowerCase();
+        }
+    }
+
+    try {
+        return new URL(url).hostname;
+    } catch {
+        return '';
+    }
+}
 
 /**
  * Creates a reusable empty state element for the reading list.
@@ -40,27 +75,106 @@ function createReadingListEmptyState() {
 }
 
 /**
- * Event delegation state
+ * Event delegation & keyed DOM cache state
  */
 let listenersInitialized = false;
 let toggleInitialized = false;
 let listenerAbortController = null;
 let container = null;
 let currentRefreshCallback = null;
-let readingListSearchGeneration = 0;
 let cachedEmptyState = null;
 
+/** @type {Map<string, Object>} Keyed DOM node pool mapped by entry `url` */
+let readingListNodeCache = new Map();
+
+/** Cached sort preference to eliminate per-render storage IPC round-trips after initial hydration */
+const VALID_SORT_ORDERS = new Set(['date-newest', 'date-oldest', 'title']);
+
+let cachedSortOrder = 'date-newest';
+let sortOrderHydrated = false;
+let sortOrderHydratingPromise = null;
+let sortOrderVersion = 0;
+let sortEventSubscribed = false;
+let renderGeneration = 0;
+let hasPaintedCurrentContainer = false;
+let lastRenderedEntries = null;
+let lastRenderedContainer = null;
+
+function normalizeSortOrder(val) {
+    return typeof val === 'string' && VALID_SORT_ORDERS.has(val) ? val : 'date-newest';
+}
+
+function syncSortSelectValue(sortOrder) {
+    const sortSelect = document.getElementById('reading-list-sort');
+    if (sortSelect && sortSelect.value !== sortOrder) {
+        sortSelect.value = sortOrder;
+    }
+}
+
+function handleSortOrderChanged(e) {
+    const nextSort = normalizeSortOrder(e?.detail?.sortOrder);
+    sortOrderVersion++;
+    sortOrderHydrated = true;
+    const changed = nextSort !== cachedSortOrder;
+    cachedSortOrder = nextSort;
+    syncSortSelectValue(nextSort);
+
+    if (
+        (changed || !hasPaintedCurrentContainer)
+        && lastRenderedContainer
+        && lastRenderedContainer.isConnected
+        && Array.isArray(lastRenderedEntries)
+    ) {
+        ++renderGeneration;
+        paintReadingListNow(lastRenderedEntries, lastRenderedContainer);
+    }
+}
+
+function ensureSortOrderEventSubscription() {
+    if (sortEventSubscribed || typeof document === 'undefined') return;
+    sortEventSubscribed = true;
+    document.addEventListener('readingListSortOrderChanged', handleSortOrderChanged);
+}
+
+ensureSortOrderEventSubscription();
+
+/** @type {HTMLElement|null} Tracks focused element inside reading list */
+let lastFocusedReadingListItem = null;
+
 /**
- * Returns a cached empty state element, recreating it if detached from DOM.
- * The isConnected check prevents a detached node from being passed to
- * reconcileDOM, which would force unnecessary DOM destruction/re-insertion.
+ * Returns a cached empty state element.
  * @returns {HTMLElement}
  */
 function getReadingListEmptyState() {
-    if (!cachedEmptyState || !cachedEmptyState.isConnected) {
+    if (!cachedEmptyState) {
         cachedEmptyState = createReadingListEmptyState();
     }
     return cachedEmptyState;
+}
+
+/**
+ * Resets keyed DOM cache for Reading List items.
+ */
+export function resetReadingListCache() {
+    readingListNodeCache = new Map();
+    cachedEmptyState = null;
+    readingListItemTemplate = null;
+    cachedSortOrder = 'date-newest';
+    sortOrderHydrated = false;
+    sortOrderHydratingPromise = null;
+    sortOrderVersion++;
+    renderGeneration++;
+    hasPaintedCurrentContainer = false;
+    lastRenderedEntries = null;
+    lastRenderedContainer = null;
+}
+
+/**
+ * Returns the number of cached Reading List item DOM nodes.
+ * @returns {number}
+ */
+export function getReadingListNodeCacheSize() {
+    return readingListNodeCache.size;
 }
 
 /**
@@ -72,15 +186,23 @@ export function resetReadingListListeners() {
         listenerAbortController = null;
     }
     listenersInitialized = false;
+    toggleInitialized = false;
     currentRefreshCallback = null;
     container = null;
+    lastFocusedReadingListItem = null;
+    hasPaintedCurrentContainer = false;
+    lastRenderedEntries = null;
+    lastRenderedContainer = null;
 }
 
 /**
  * Initializes event listeners on the container using delegation.
  */
 function initReadingListListeners(containerElement) {
-    if (listenersInitialized) return;
+    if (listenersInitialized && container === containerElement) return;
+    if (listenerAbortController) {
+        listenerAbortController.abort();
+    }
     listenersInitialized = true;
     container = containerElement;
     listenerAbortController = new AbortController();
@@ -89,6 +211,20 @@ function initReadingListListeners(containerElement) {
     const handleRefresh = () => {
         if (currentRefreshCallback) currentRefreshCallback();
     };
+
+    container.addEventListener('focusin', (e) => {
+        if (e.target && e.target !== container) {
+            lastFocusedReadingListItem = e.target;
+        }
+    }, { signal });
+
+    container.addEventListener('focusout', (e) => {
+        if (e.target && e.target.isConnected) {
+            if (!e.relatedTarget || !container.contains(e.relatedTarget)) {
+                lastFocusedReadingListItem = null;
+            }
+        }
+    }, { signal });
 
     // Handle header clear-all-read button (outside container)
     const headerClearBtn = document.getElementById('clear-all-read-btn');
@@ -144,12 +280,12 @@ function initReadingListListeners(containerElement) {
                 const newReadState = !hasBeenRead;
                 await readingListManager.toggleReadStatus(url, newReadState);
 
-                // Optimized: Update DOM element directly instead of re-rendering
+                // Update DOM element directly in place and invalidate cached signature
                 item.dataset.hasBeenRead = newReadState.toString();
                 item.classList.toggle('is-read', newReadState);
 
-                // Update button aria-label and title
-                const toggleBtn = item.querySelector('[data-action="toggle-read"]');
+                const record = readingListNodeCache.get(url);
+                const toggleBtn = record?.refs?.toggleReadBtn || item.querySelector('[data-action="toggle-read"]');
                 if (toggleBtn) {
                     const label = newReadState
                         ? api.getMessage('markAsUnread')
@@ -157,8 +293,16 @@ function initReadingListListeners(containerElement) {
                     toggleBtn.setAttribute('aria-label', label);
                     toggleBtn.title = label;
                 }
+                if (record) {
+                    record.hasBeenRead = newReadState;
+                    record.sig = '';
+                }
+                if (Array.isArray(lastRenderedEntries)) {
+                    lastRenderedEntries = lastRenderedEntries.map((entry) =>
+                        entry.url === url ? { ...entry, hasBeenRead: newReadState } : entry
+                    );
+                }
             } else if (action === 'delete') {
-                // Show confirmation dialog before deleting
                 const confirmed = await modalManager.showConfirm({
                     title: api.getMessage('confirmDeleteReadingListItem') || 'Delete this item?',
                     confirmButtonText: api.getMessage('deleteButton') || 'Delete',
@@ -168,19 +312,21 @@ function initReadingListListeners(containerElement) {
                 if (!confirmed) return;
 
                 await readingListManager.deleteEntry(url);
-                // Optimized: Only remove this DOM element instead of re-rendering entire list
+                readingListNodeCache.delete(url);
+                if (Array.isArray(lastRenderedEntries)) {
+                    lastRenderedEntries = lastRenderedEntries.filter((entry) => entry.url !== url);
+                }
+
                 item.style.transition = 'opacity 0.15s ease-out';
                 item.style.opacity = '0';
                 setTimeout(() => {
                     item.remove();
-                    // Show empty message if no items left
-                    if (container && container.querySelectorAll('.reading-list-item').length === 0) {
-                        reconcileDOM(container, [getReadingListEmptyState()]);
+                    if (container && !container.querySelector('.reading-list-item')) {
+                        reconcileChildrenFast(container, [getReadingListEmptyState()]);
                         updateClearAllReadButton(false);
                     }
                 }, 150);
             } else if (action === 'clear-all-read') {
-                // Show confirmation dialog
                 const confirmed = await modalManager.showConfirm({
                     title: api.getMessage('confirmClearAllRead') || 'Remove all read items?',
                     confirmButtonText: api.getMessage('deleteButton') || 'Delete',
@@ -189,7 +335,6 @@ function initReadingListListeners(containerElement) {
 
                 if (!confirmed) return;
 
-                // Delete all read items
                 await readingListManager.deleteAllRead();
                 handleRefresh();
             }
@@ -211,7 +356,17 @@ function initReadingListListeners(containerElement) {
     const sortSelect = document.getElementById('reading-list-sort');
     if (sortSelect) {
         sortSelect.addEventListener('change', async (e) => {
-            const sortOrder = e.target.value;
+            const sortOrder = normalizeSortOrder(e.target.value);
+            sortOrderVersion++;
+            cachedSortOrder = sortOrder;
+            sortOrderHydrated = true;
+            if (
+                lastRenderedContainer === container
+                && Array.isArray(lastRenderedEntries)
+            ) {
+                ++renderGeneration;
+                paintReadingListNow(lastRenderedEntries, container);
+            }
             await prefs.setPrefsFromObject({ readingListSortOrder: sortOrder });
             handleRefresh();
         }, { signal });
@@ -229,9 +384,6 @@ function initReadingListListeners(containerElement) {
             return;
         }
 
-        // Arrow keys: Let keyboardManager.js handle navigation for unified cross-section navigation
-        // We no longer handle ArrowUp/ArrowDown here to avoid preventing global navigation
-
         // Delete key: Trigger delete action
         if (e.key === 'Delete' || e.key === 'Backspace') {
             e.preventDefault();
@@ -243,14 +395,328 @@ function initReadingListListeners(containerElement) {
     }, { signal });
 }
 
+function sortReadingListEntries(entries, sortOrder) {
+    return [...entries].sort((a, b) => {
+        if (a.hasBeenRead !== b.hasBeenRead) {
+            return a.hasBeenRead ? 1 : -1;
+        }
+        if (sortOrder === 'title') {
+            return (a.title || '').localeCompare(b.title || '');
+        }
+        if (sortOrder === 'date-oldest') {
+            return (a.creationTime || 0) - (b.creationTime || 0);
+        }
+        return (b.creationTime || 0) - (a.creationTime || 0);
+    });
+}
+
+let readingListItemTemplate = null;
+
+function getReadingListItemTemplate() {
+    if (!readingListItemTemplate) {
+        const item = document.createElement('div');
+        item.className = 'reading-list-item';
+        item.tabIndex = 0;
+        item.setAttribute('role', 'button');
+
+        const favicon = document.createElement('img');
+        favicon.className = 'reading-list-favicon';
+        favicon.alt = '';
+
+        const contentWrapper = document.createElement('div');
+        contentWrapper.className = 'reading-list-content';
+
+        const titleRow = document.createElement('div');
+        titleRow.className = 'reading-list-title-row';
+
+        const titleEl = document.createElement('span');
+        titleEl.className = 'reading-list-title';
+        titleRow.appendChild(titleEl);
+        contentWrapper.appendChild(titleRow);
+
+        const actionsContainer = document.createElement('div');
+        actionsContainer.className = 'reading-list-actions';
+
+        const toggleReadBtn = document.createElement('button');
+        toggleReadBtn.className = 'reading-list-toggle-read';
+        toggleReadBtn.innerHTML = CHECK_ICON_SVG;
+        toggleReadBtn.dataset.action = 'toggle-read';
+        toggleReadBtn.tabIndex = -1;
+
+        const deleteLabel = api.getMessage('deleteReadingListItem');
+        const deleteBtn = document.createElement('button');
+        deleteBtn.className = 'reading-list-delete';
+        deleteBtn.textContent = '×';
+        deleteBtn.dataset.action = 'delete';
+        deleteBtn.tabIndex = -1;
+        deleteBtn.setAttribute('aria-label', deleteLabel);
+        deleteBtn.title = deleteLabel;
+
+        actionsContainer.appendChild(toggleReadBtn);
+        actionsContainer.appendChild(deleteBtn);
+
+        item.appendChild(favicon);
+        item.appendChild(contentWrapper);
+        item.appendChild(actionsContainer);
+
+        readingListItemTemplate = item;
+    }
+    return readingListItemTemplate;
+}
+
+function createReadingListCacheRecord(url) {
+    const item = getReadingListItemTemplate().cloneNode(true);
+    item.dataset.url = url;
+
+    const favicon = item.firstChild;
+    const domain = extractFastHostname(url);
+    favicon.src = domain
+        ? `https://www.google.com/s2/favicons?sz=16&domain_url=${domain}`
+        : 'icons/fallback-favicon.svg';
+    favicon.onerror = () => { favicon.src = 'icons/fallback-favicon.svg'; };
+
+    const contentWrapper = favicon.nextSibling;
+    const titleRow = contentWrapper.firstChild;
+    const titleEl = titleRow.firstChild;
+    const actionsContainer = contentWrapper.nextSibling;
+    const toggleReadBtn = actionsContainer.firstChild;
+    const deleteBtn = toggleReadBtn.nextSibling;
+
+    return {
+        url,
+        item,
+        sig: '',
+        title: null,
+        hasBeenRead: null,
+        isNew: false,
+        daysAgo: -1,
+        summaryText: null,
+        refs: {
+            favicon,
+            contentWrapper,
+            titleRow,
+            titleEl,
+            newBadge: null,
+            viewedLabel: null,
+            toggleReadBtn,
+            deleteBtn,
+        }
+    };
+}
+
+function getOrCreateReadingListItem(entry, isNew) {
+    const url = entry.url || '';
+    let record = readingListNodeCache.get(url);
+    if (!record) {
+        record = createReadingListCacheRecord(url);
+        readingListNodeCache.set(url, record);
+    }
+
+    const title = entry.title || '';
+    const hasBeenRead = Boolean(entry.hasBeenRead);
+    const showViewed = readingListManager.shouldShowViewedLabel(entry);
+    const daysAgo = showViewed ? readingListManager.getDaysSinceViewed(entry.lastUpdateTime) : -1;
+    const summaryEntry = readSummary(url);
+    const summaryText = summaryEntry ? (summaryEntry.summary || '') : '';
+
+    const sig = `${title}\x1e${hasBeenRead ? 1 : 0}\x1e${isNew ? 1 : 0}\x1e${daysAgo}\x1e${summaryText}`;
+    if (record.sig === sig && !record.refs.titleEl.dataset.originalText) {
+        return record.item;
+    }
+
+    const { item, refs } = record;
+
+    if (record.hasBeenRead !== hasBeenRead) {
+        item.dataset.hasBeenRead = hasBeenRead ? 'true' : 'false';
+        item.classList.toggle('is-read', hasBeenRead);
+        const toggleLabel = hasBeenRead
+            ? api.getMessage('markAsUnread')
+            : api.getMessage('markAsRead');
+        refs.toggleReadBtn.setAttribute('aria-label', toggleLabel);
+        refs.toggleReadBtn.title = toggleLabel;
+    }
+
+    if (record.title !== title || record.summaryText !== summaryText || refs.titleEl.dataset.originalText) {
+        item.dataset.title = title;
+        item.title = summaryText
+            ? `${title}\n${url}\n\n${summaryText}`
+            : `${title}\n${url}`;
+        item.classList.toggle('has-summary', Boolean(summaryText));
+        refs.titleEl.textContent = title;
+        if (refs.titleEl.dataset.originalText !== undefined) {
+            delete refs.titleEl.dataset.originalText;
+        }
+    }
+
+    if (record.isNew !== isNew) {
+        if (isNew) {
+            if (!refs.newBadge) {
+                const newBadge = document.createElement('span');
+                newBadge.className = 'reading-list-new-badge';
+                newBadge.textContent = api.getMessage('newItemBadge') || 'NEW';
+                refs.titleRow.insertBefore(newBadge, refs.titleEl);
+                refs.newBadge = newBadge;
+            }
+        } else if (refs.newBadge) {
+            refs.newBadge.remove();
+            refs.newBadge = null;
+        }
+    }
+
+    if (record.daysAgo !== daysAgo) {
+        if (daysAgo >= 0) {
+            if (!refs.viewedLabel) {
+                const labelEl = document.createElement('span');
+                labelEl.className = 'reading-list-viewed-label';
+                refs.contentWrapper.appendChild(labelEl);
+                refs.viewedLabel = labelEl;
+            }
+            refs.viewedLabel.innerHTML = `${CLOCK_ICON_SVG}`;
+            refs.viewedLabel.appendChild(
+                document.createTextNode(` ${api.getMessage('viewedDaysAgo', daysAgo.toString())}`)
+            );
+        } else if (refs.viewedLabel) {
+            refs.viewedLabel.remove();
+            refs.viewedLabel = null;
+        }
+    }
+
+    record.sig = sig;
+    record.title = title;
+    record.hasBeenRead = hasBeenRead;
+    record.isNew = isNew;
+    record.daysAgo = daysAgo;
+    record.summaryText = summaryText;
+
+    return item;
+}
+
+function reconcileReadingListEntries(entries, containerElement, sortOrder) {
+    syncSortSelectValue(sortOrder);
+
+    const sortedEntries = sortReadingListEntries(entries, sortOrder);
+    const newItemThreshold = Date.now() - (60 * 60 * 1000);
+    const children = new Array(sortedEntries.length);
+    const aliveUrls = new Set();
+
+    // Capture keyboard focus inside container prior to reconciliation
+    let prevFocusedIndex = -1;
+    const focusCandidate = lastFocusedReadingListItem;
+    const hadContainerFocus = Boolean(
+        document.activeElement &&
+        document.activeElement !== document.body &&
+        containerElement.contains(document.activeElement)
+    );
+    if (hadContainerFocus) {
+        const focusedRow = document.activeElement.closest('.reading-list-item');
+        if (focusedRow) {
+            let idx = 0;
+            for (let cur = containerElement.firstElementChild; cur; cur = cur.nextElementSibling) {
+                if (cur === focusedRow) {
+                    prevFocusedIndex = idx;
+                    break;
+                }
+                idx++;
+            }
+        }
+    }
+
+    for (let i = 0; i < sortedEntries.length; i++) {
+        const entry = sortedEntries[i];
+        const url = entry.url || '';
+        aliveUrls.add(url);
+        const isNew = Boolean(entry.creationTime && entry.creationTime > newItemThreshold && !entry.hasBeenRead);
+        children[i] = getOrCreateReadingListItem(entry, isNew);
+    }
+
+    reconcileChildrenFast(containerElement, children);
+
+    // Prune deleted entries from cache
+    if (readingListNodeCache.size > aliveUrls.size) {
+        for (const cachedUrl of readingListNodeCache.keys()) {
+            if (!aliveUrls.has(cachedUrl)) {
+                readingListNodeCache.delete(cachedUrl);
+            }
+        }
+    }
+
+    // Restore focus if caller wiped container or if the focused item was deleted
+    if (document.activeElement === document.body) {
+        if (focusCandidate && focusCandidate.isConnected && containerElement.contains(focusCandidate)) {
+            focusCandidate.focus({ preventScroll: true });
+        } else if (hadContainerFocus && children.length > 0 && prevFocusedIndex >= 0) {
+            const nextFocus = children[Math.min(prevFocusedIndex, children.length - 1)];
+            nextFocus.focus({ preventScroll: true });
+        }
+    }
+
+    document.dispatchEvent(new CustomEvent('sectionContentRerendered', { detail: { section: 'readingList' } }));
+}
+
+async function hydrateSortOrderOnce() {
+    if (sortOrderHydrated) return;
+    if (sortOrderHydratingPromise) {
+        await sortOrderHydratingPromise;
+        return;
+    }
+    const hydrationVersion = sortOrderVersion;
+    sortOrderHydratingPromise = (async () => {
+        try {
+            const result = await prefs.getPrefsLike({ readingListSortOrder: 'date-newest' });
+            if (hydrationVersion === sortOrderVersion) {
+                cachedSortOrder = normalizeSortOrder(result && result.readingListSortOrder);
+            }
+        } catch (err) {
+            console.warn('Failed to load reading list sort preference:', err);
+        } finally {
+            sortOrderHydratingPromise = null;
+            sortOrderHydrated = true;
+            syncSortSelectValue(cachedSortOrder);
+        }
+    })();
+    await sortOrderHydratingPromise;
+}
+
+function paintReadingListNow(entries, containerElement) {
+    hasPaintedCurrentContainer = true;
+
+    if (!entries || entries.length === 0) {
+        readingListNodeCache.clear();
+        syncSortSelectValue(cachedSortOrder);
+        reconcileChildrenFast(containerElement, [getReadingListEmptyState()]);
+        updateClearAllReadButton(false);
+        document.dispatchEvent(new CustomEvent('sectionContentRerendered', { detail: { section: 'readingList' } }));
+        return;
+    }
+
+    // Show/hide header clear button based on whether there are read items
+    let hasReadItems = false;
+    for (let i = 0; i < entries.length; i++) {
+        if (entries[i].hasBeenRead) {
+            hasReadItems = true;
+            break;
+        }
+    }
+    updateClearAllReadButton(hasReadItems);
+    reconcileReadingListEntries(entries, containerElement, cachedSortOrder);
+}
+
 /**
- * Renders reading list entries into a container.
+ * Renders reading list entries into a container using keyed O(N) DOM reconciliation.
+ * Awaits initial sort preference hydration on the very first render (preventing an
+ * initial `date-newest` flash), then executes synchronously on all warm renders.
+ *
  * @param {Array} entries - Reading list entries from chrome.readingList.query()
  * @param {HTMLElement} containerElement - The container to render into
  * @param {Function} refreshCallback - Callback to refresh the list after changes
+ * @returns {Promise<void>}
  */
 export function renderReadingList(entries, containerElement, refreshCallback) {
-    if (!listenersInitialized && containerElement.id === 'reading-list') {
+    ensureSortOrderEventSubscription();
+    if (lastRenderedContainer !== containerElement) {
+        hasPaintedCurrentContainer = false;
+    }
+    if (containerElement.id === 'reading-list' && (!listenersInitialized || container !== containerElement)) {
         initReadingListListeners(containerElement);
     }
 
@@ -258,64 +724,21 @@ export function renderReadingList(entries, containerElement, refreshCallback) {
     initToggleButton();
 
     currentRefreshCallback = refreshCallback;
+    lastRenderedContainer = containerElement;
+    lastRenderedEntries = Array.isArray(entries) ? entries : [];
+    const thisRenderGen = ++renderGeneration;
 
-    // Increment generation counter for race condition prevention
-    const thisGeneration = ++readingListSearchGeneration;
-
-    if (entries.length === 0) {
-        reconcileDOM(containerElement, [getReadingListEmptyState()]);
-        // Hide header clear button when empty
-        updateClearAllReadButton(false);
-        return;
+    if (!sortOrderHydrated) {
+        return (async () => {
+            await hydrateSortOrderOnce();
+            // Coalesce if a newer renderReadingList call or sort event already rendered
+            if (thisRenderGen !== renderGeneration) return;
+            paintReadingListNow(lastRenderedEntries, containerElement);
+        })();
     }
 
-    // Show/hide header clear button based on whether there are read items
-    const hasReadItems = entries.some(e => e.hasBeenRead);
-    updateClearAllReadButton(hasReadItems);
-
-    // Sort based on preference
-    prefs.getPrefsLike({ readingListSortOrder: 'date-newest' }).then(result => {
-        // Guard against race conditions using generation
-        if (thisGeneration !== readingListSearchGeneration) return;
-
-        const sortOrder = result.readingListSortOrder;
-
-        // Update select value if it exists
-        const sortSelect = document.getElementById('reading-list-sort');
-        if (sortSelect && sortSelect.value !== sortOrder) {
-            sortSelect.value = sortOrder;
-        }
-
-        const sortedEntries = [...entries].sort((a, b) => {
-            // Always keep unread at top (unless we want a strictly different sort)
-            if (a.hasBeenRead !== b.hasBeenRead) {
-                return a.hasBeenRead ? 1 : -1;
-            }
-
-            if (sortOrder === 'title') {
-                return a.title.localeCompare(b.title);
-            } else if (sortOrder === 'date-oldest') {
-                return (a.creationTime || 0) - (b.creationTime || 0);
-            } else {
-                // Default: date-newest
-                return (b.creationTime || 0) - (a.creationTime || 0);
-            }
-        });
-
-        const children = [];
-        // Calculate "new" threshold: items added within the last hour
-        const newItemThreshold = Date.now() - (60 * 60 * 1000);
-
-        for (const entry of sortedEntries) {
-            const isNew = entry.creationTime && entry.creationTime > newItemThreshold && !entry.hasBeenRead;
-            const item = createReadingListItem(entry, isNew);
-            children.push(item);
-        }
-
-        reconcileDOM(containerElement, children);
-    }).catch(err => {
-        console.warn('Failed to load reading list sort preference:', err);
-    });
+    paintReadingListNow(entries, containerElement);
+    return Promise.resolve();
 }
 
 /**
@@ -351,7 +774,7 @@ function initToggleButton() {
 
     toggleBtn.addEventListener('click', () => {
         const isExpanded = toggleBtn.getAttribute('aria-expanded') === 'true';
-        const newCollapsedState = isExpanded; // If expanded, we're collapsing
+        const newCollapsedState = isExpanded;
         setCollapsedState(newCollapsedState);
         api.setStorage('local', { readingListCollapsed: newCollapsedState });
     });
@@ -371,114 +794,4 @@ function setCollapsedState(collapsed) {
     if (content) {
         content.classList.toggle('collapsed', collapsed);
     }
-}
-
-/**
- * Creates a single reading list item element.
- * @param {Object} entry - The reading list entry
- * @param {boolean} isNew - Whether this is a newly added item
- * @returns {HTMLElement} The created DOM element
-     */
-function createReadingListItem(entry, isNew = false) {
-    const item = document.createElement('div');
-    item.className = 'reading-list-item';
-    if (entry.hasBeenRead) {
-        item.classList.add('is-read');
-    }
-    item.tabIndex = 0;
-    item.setAttribute('role', 'button');
-    item.dataset.url = entry.url;
-    item.dataset.title = entry.title;
-    item.dataset.hasBeenRead = entry.hasBeenRead.toString();
-    // If we previously summarized this entry (Phase 8 summary memory),
-    // surface it in the hover tooltip so the user can preview content
-    // offline / after the page is gone. v1: tooltip only; inline subtitle
-    // would require row-layout changes covered by Phase 8 follow-up.
-    const summaryEntry = readSummary(entry.url);
-    const summaryText = summaryEntry ? summaryEntry.summary : '';
-    item.title = summaryText
-        ? `${entry.title}\n${entry.url}\n\n${summaryText}`
-        : `${entry.title}\n${entry.url}`;
-    if (summaryText) item.classList.add('has-summary');
-
-    // Favicon
-    const favicon = document.createElement('img');
-    favicon.className = 'reading-list-favicon';
-    favicon.alt = '';
-    try {
-        const domain = new URL(entry.url).hostname;
-        favicon.src = `https://www.google.com/s2/favicons?sz=16&domain_url=${domain}`;
-    } catch {
-        favicon.src = 'icons/fallback-favicon.svg';
-    }
-    favicon.onerror = () => { favicon.src = 'icons/fallback-favicon.svg'; };
-
-    // Content wrapper
-    const contentWrapper = document.createElement('div');
-    contentWrapper.className = 'reading-list-content';
-
-    // Title row (badge + title on same line)
-    const titleRow = document.createElement('div');
-    titleRow.className = 'reading-list-title-row';
-
-    // NEW badge for recently added items
-    if (isNew) {
-        const newBadge = document.createElement('span');
-        newBadge.className = 'reading-list-new-badge';
-        newBadge.textContent = api.getMessage('newItemBadge') || 'NEW';
-        titleRow.appendChild(newBadge);
-    }
-
-    // Title
-    const titleEl = document.createElement('span');
-    titleEl.className = 'reading-list-title';
-    titleEl.textContent = entry.title;
-    titleRow.appendChild(titleEl);
-
-    contentWrapper.appendChild(titleRow);
-
-    // "Viewed X days ago" label for old read items
-    if (readingListManager.shouldShowViewedLabel(entry)) {
-        const daysAgo = readingListManager.getDaysSinceViewed(entry.lastUpdateTime);
-        const labelEl = document.createElement('span');
-        labelEl.className = 'reading-list-viewed-label';
-        labelEl.innerHTML = `${CLOCK_ICON_SVG} ${api.getMessage('viewedDaysAgo', daysAgo.toString())}`;
-        contentWrapper.appendChild(labelEl);
-    }
-
-    // Actions
-    const actionsContainer = document.createElement('div');
-    actionsContainer.className = 'reading-list-actions';
-
-    // Toggle read button
-    const toggleReadBtn = document.createElement('button');
-    toggleReadBtn.className = 'reading-list-toggle-read';
-    toggleReadBtn.innerHTML = CHECK_ICON_SVG;
-    toggleReadBtn.dataset.action = 'toggle-read';
-    toggleReadBtn.tabIndex = -1;
-    toggleReadBtn.setAttribute('aria-label', entry.hasBeenRead
-        ? api.getMessage('markAsUnread')
-        : api.getMessage('markAsRead'));
-    toggleReadBtn.title = entry.hasBeenRead
-        ? api.getMessage('markAsUnread')
-        : api.getMessage('markAsRead');
-
-    // Delete button
-    const deleteBtn = document.createElement('button');
-    deleteBtn.className = 'reading-list-delete';
-    deleteBtn.textContent = '×';
-    deleteBtn.dataset.action = 'delete';
-    deleteBtn.tabIndex = -1;
-    deleteBtn.setAttribute('aria-label', api.getMessage('deleteReadingListItem'));
-    deleteBtn.title = api.getMessage('deleteReadingListItem');
-
-    actionsContainer.appendChild(toggleReadBtn);
-    actionsContainer.appendChild(deleteBtn);
-
-    // Assemble
-    item.appendChild(favicon);
-    item.appendChild(contentWrapper);
-    item.appendChild(actionsContainer);
-
-    return item;
 }

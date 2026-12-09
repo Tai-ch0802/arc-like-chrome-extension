@@ -1,10 +1,11 @@
 /* --- Design Token 系統 (Opinionated Design) --- */
 :root {
-    /* Animation */
+    /* Animation — snappy non-reflow baseline (120ms cubic-bezier(0.2, 0, 0, 1)) */
     --arc-anim-duration-fast: 120ms;
-    --arc-anim-duration-normal: 250ms;
-    --arc-anim-duration-slow: 400ms;
-    --arc-anim-easing-out: cubic-bezier(0.16, 1, 0.3, 1);
+    --arc-anim-duration-normal: 220ms;
+    --arc-anim-duration-slow: 360ms;
+    --arc-anim-easing-snappy: cubic-bezier(0.2, 0, 0, 1);
+    --arc-anim-easing-out: cubic-bezier(0.2, 0, 0, 1);
     --arc-anim-easing-in: cubic-bezier(0.7, 0, 0.84, 0);
     --arc-anim-easing-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
 
@@ -54,7 +55,7 @@
     --arc-motion-short: var(--arc-anim-duration-fast);
     --arc-motion-medium: var(--arc-anim-duration-normal);
     --arc-motion-long: var(--arc-anim-duration-slow);
-    --arc-easing-standard: var(--arc-anim-easing-out);
+    --arc-easing-standard: var(--arc-anim-easing-snappy);
     --arc-easing-emphasized: var(--arc-anim-easing-spring);
 
     /* 列垂直間距(密度設定 listDensity;預設 = cozy = 現狀)。水平 padding 維持各列原值。 */
@@ -323,6 +324,10 @@ button:focus-visible {
 
 
 /* --- 全局與字體設定 --- */
+html {
+    overscroll-behavior: contain;
+}
+
 body {
     font-family: 'SF Mono', 'Menlo', 'Consolas', 'Courier New', monospace;
     margin: 0;
@@ -334,6 +339,13 @@ body {
     /* 為了定位搜尋框 */
     min-height: 100vh;
     box-sizing: border-box;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+}
+
+#content-container {
+    overscroll-behavior: contain;
+    min-width: 0;
 }
 
 /* Background Image Layer (BASE-008) */
@@ -357,8 +369,8 @@ body::before {
     opacity: var(--bg-image-opacity, 0.5);
     filter: blur(var(--bg-image-blur, 0px));
 
-    /* Smooth transitions */
-    transition: opacity 0.3s ease, filter 0.3s ease;
+    /* Compositor-only opacity transition (avoid full-viewport blur filter re-rasterization) */
+    transition: opacity var(--arc-motion-medium) var(--arc-easing-standard);
 }
 
 /* --- 搜尋框樣式 --- */
@@ -401,6 +413,8 @@ body::before {
     color: var(--text-color-light);
     font-family: inherit;
     font-size: 14px;
+    transition: border-color var(--arc-motion-short) var(--arc-easing-standard),
+        background-color var(--arc-motion-short) var(--arc-easing-standard);
 }
 
 #search-box:focus {
@@ -427,11 +441,16 @@ body::before {
     font-size: 18px;
     line-height: 20px;
     cursor: pointer;
-    transition: color 0.2s ease;
+    transition: color var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
     display: flex;
     align-items: center;
     justify-content: center;
     padding: 0;
+}
+
+#clear-search-btn:active {
+    transform: translateY(-50%) scale(0.96);
 }
 
 #clear-search-btn:hover {
@@ -477,7 +496,13 @@ body::before {
     cursor: pointer;
     white-space: nowrap;
     transition: background-color var(--arc-motion-short) var(--arc-easing-standard),
-        color var(--arc-motion-short) var(--arc-easing-standard);
+        color var(--arc-motion-short) var(--arc-easing-standard),
+        border-color var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+.pin-search-window-btn:active {
+    transform: scale(0.98);
 }
 
 .pin-search-window-btn:hover {
@@ -542,7 +567,12 @@ body::before {
     border-radius: var(--arc-radius-xs);
     cursor: pointer;
     white-space: nowrap;
-    transition: opacity var(--arc-motion-short) var(--arc-easing-standard);
+    transition: opacity var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+.pinned-window-bar__merge-btn:active {
+    transform: scale(0.98);
 }
 
 .pinned-window-bar__merge-btn:hover {
@@ -562,7 +592,12 @@ body::before {
     color: var(--text-color-secondary);
     cursor: pointer;
     transition: color var(--arc-motion-short) var(--arc-easing-standard),
-        background-color var(--arc-motion-short) var(--arc-easing-standard);
+        background-color var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+.pinned-window-bar__icon-btn:active {
+    transform: scale(0.98);
 }
 
 .pinned-window-bar__icon-btn:hover {
@@ -600,7 +635,12 @@ body::before {
     opacity: 0;
     transition: opacity var(--arc-motion-short) var(--arc-easing-standard),
         color var(--arc-motion-short) var(--arc-easing-standard),
-        background-color var(--arc-motion-short) var(--arc-easing-standard);
+        background-color var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+.window-merge-btn:active {
+    transform: scale(0.98);
 }
 
 .window-folder.is-pinned-window .window-merge-btn {
@@ -675,7 +715,12 @@ body::before {
     color: var(--text-color-secondary);
     cursor: pointer;
     transition: color var(--arc-motion-short) var(--arc-easing-standard),
-        background-color var(--arc-motion-short) var(--arc-easing-standard);
+        background-color var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+.search-history-clear-btn:active {
+    transform: scale(0.98);
 }
 
 .search-history-clear-btn:hover {
@@ -689,6 +734,7 @@ body::before {
     gap: 4px;
     max-height: 58px;
     overflow-y: auto;
+    overscroll-behavior: contain;
 }
 
 .search-history-chip {
@@ -799,9 +845,15 @@ body::before {
     height: 24px;
     padding: 4px;
     border-radius: 4px;
-    transition: background-color 0.2s ease;
+    transition: background-color var(--arc-motion-short) var(--arc-easing-standard),
+        color var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
     border: none;
     background: transparent;
+}
+
+#settings-toggle:active {
+    transform: scale(0.98);
 }
 
 #settings-toggle:hover {
@@ -821,7 +873,8 @@ body::before {
     color: var(--text-color-primary);
 }
 
-/* --- 通用隱藏 Class --- */
+/* --- 通用隱藏 Class 與原生 hidden 屬性保護 --- */
+[hidden],
 .hidden {
     display: none !important;
 }
@@ -881,8 +934,16 @@ mark.url-match {
     color: var(--danger-color);
     border-radius: var(--arc-radius-sm);
     cursor: pointer;
-    transition: all var(--arc-motion-short) var(--arc-easing-standard);
+    transition: background-color var(--arc-motion-short) var(--arc-easing-standard),
+        color var(--arc-motion-short) var(--arc-easing-standard),
+        border-color var(--arc-motion-short) var(--arc-easing-standard),
+        opacity var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
     white-space: nowrap;
+}
+
+.header-action-btn:active {
+    transform: scale(0.98);
 }
 
 .header-action-btn:hover {
@@ -913,7 +974,7 @@ mark.url-match {
     justify-content: center;
     width: 14px;
     height: 14px;
-    transition: transform 0.2s ease;
+    transition: transform var(--arc-motion-short) var(--arc-easing-standard);
     color: var(--text-color-secondary);
 }
 
@@ -924,18 +985,17 @@ mark.url-match {
     display: inline-block;
     padding: 3px;
     transform: rotate(45deg);
-    transition: transform 0.2s ease;
+    transition: transform var(--arc-motion-short) var(--arc-easing-standard);
 }
 
 .section-toggle-btn[aria-expanded="false"] .toggle-chevron::before {
     transform: rotate(-45deg);
 }
 
-/* Reading list collapsible (specific to avoid conflict with settings panel) */
+/* Reading list collapsible (compositor-only opacity transition; avoid layout-thrashing max-height animation) */
 #reading-list {
     overflow: hidden;
-    transition: max-height 0.25s ease-out, opacity 0.2s ease;
-    max-height: 2000px;
+    transition: opacity var(--arc-motion-short) var(--arc-easing-standard);
     opacity: 1;
 }
 
@@ -957,14 +1017,12 @@ mark.url-match {
     display: flex;
     flex-direction: column;
     gap: 1px;
-    content-visibility: auto;
-    contain-intrinsic-size: 1px 1000px;
+    contain: layout style;
 }
 
 #bookmark-list,
 #other-windows-list {
-    content-visibility: auto;
-    contain-intrinsic-size: 1px 1000px;
+    contain: layout style;
 }
 
 .tab-item {
@@ -973,16 +1031,16 @@ mark.url-match {
     padding: var(--list-row-py) 12px;
     border-radius: 0;
     cursor: default;
-    transition: background-color 0.15s ease-in-out,
-        color 0.15s ease-in-out,
-        transform var(--arc-anim-duration-fast) var(--arc-anim-easing-out),
-        box-shadow var(--arc-anim-duration-fast) var(--arc-anim-easing-out);
+    contain: layout style;
+    transition: background-color var(--arc-motion-short) var(--arc-easing-standard),
+        color var(--arc-motion-short) var(--arc-easing-standard),
+        border-color var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
     position: relative;
     border-left: 3px solid transparent;
-    will-change: transform;
 }
 
 .tab-item:hover,
@@ -1022,7 +1080,7 @@ mark.url-match {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    transition: color 0.15s ease-in-out;
+    transition: color var(--arc-motion-short) var(--arc-easing-standard);
 }
 
 /* title 和 domain 的容器 */
@@ -1053,7 +1111,7 @@ mark.url-match {
     align-items: center;
     gap: 4px;
     opacity: 0;
-    transition: opacity 0.2s ease;
+    transition: opacity var(--arc-motion-short) var(--arc-easing-standard);
     margin-left: auto;
     padding-left: 5px;
 }
@@ -1074,7 +1132,14 @@ mark.url-match {
     background: transparent;
     cursor: pointer;
     color: var(--text-color-secondary);
-    transition: color 0.2s ease;
+    transition: color var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+.add-to-bookmark-btn:active,
+.close-btn:active,
+.add-to-group-btn:active {
+    transform: scale(0.98);
 }
 
 .add-to-bookmark-btn svg {
@@ -1094,7 +1159,8 @@ mark.url-match {
     line-height: 18px;
     text-align: center;
     color: var(--text-color-secondary);
-    transition: color 0.2s ease;
+    transition: color var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
 }
 
 .close-btn:hover {
@@ -1122,7 +1188,12 @@ mark.url-match {
     cursor: pointer;
     color: var(--text-color-secondary);
     transition: color var(--arc-motion-short) var(--arc-easing-standard),
-        background-color var(--arc-motion-short) var(--arc-easing-standard);
+        background-color var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+.tab-audio-btn:active {
+    transform: scale(0.98);
 }
 
 .tab-audio-btn.is-playing {
@@ -1169,7 +1240,8 @@ mark.url-match {
     border-radius: var(--arc-radius-sm);
     margin-top: 6px;
     background-color: var(--group-bg-color);
-    transition: background-color 0.2s ease;
+    contain: layout style;
+    transition: background-color var(--arc-motion-short) var(--arc-easing-standard);
 }
 
 .tab-group-header:hover {
@@ -1211,7 +1283,9 @@ mark.url-match {
     overflow: hidden;
     text-overflow: ellipsis;
     border-left: 3px solid transparent;
-    transition: background-color 0.15s ease-in-out;
+    contain: layout style;
+    transition: background-color var(--arc-motion-short) var(--arc-easing-standard),
+        border-color var(--arc-motion-short) var(--arc-easing-standard);
     color: inherit;
     /* 強制繼承父元素的顏色 (綠色) */
     text-decoration: none;
@@ -1234,8 +1308,7 @@ mark.url-match {
     transform: scale(1.03);
     box-shadow: var(--arc-shadow-drag);
     z-index: 100;
-    transition: transform var(--arc-anim-duration-fast) var(--arc-anim-easing-spring),
-        box-shadow var(--arc-anim-duration-fast) var(--arc-anim-easing-spring);
+    transition: transform var(--arc-anim-duration-fast) var(--arc-anim-easing-spring);
 }
 
 .sortable-ghost {
@@ -1310,7 +1383,7 @@ mark.url-match {
     /* 設定按鈕之間的間距 */
     opacity: 0;
     /* 預設隱藏整個容器 */
-    transition: opacity 0.2s ease;
+    transition: opacity var(--arc-motion-short) var(--arc-easing-standard);
     margin-left: auto;
     padding-left: 5px;
 }
@@ -1343,8 +1416,15 @@ mark.url-match {
     line-height: 18px;
     text-align: center;
     color: var(--text-color-secondary);
-    transition: color 0.2s ease;
+    transition: color var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
     padding: 0;
+}
+
+.bookmark-edit-btn:active,
+.add-folder-btn:active,
+.bookmark-close-btn:active {
+    transform: scale(0.98);
 }
 
 .bookmark-item:hover .bookmark-close-btn,
@@ -1502,6 +1582,12 @@ mark.url-match {
     font-size: 14px;
 }
 
+.modal-input:focus-visible {
+    outline: none;
+    border-color: var(--accent-color);
+    box-shadow: var(--arc-focus-ring);
+}
+
 .modal-input:focus {
     outline: none;
     border-color: var(--accent-color);
@@ -1526,6 +1612,12 @@ mark.url-match {
     background-repeat: no-repeat;
     background-position: right 8px center;
     cursor: pointer;
+}
+
+.modal-select:focus-visible {
+    outline: none;
+    border-color: var(--accent-color);
+    box-shadow: var(--arc-focus-ring);
 }
 
 .modal-select:focus {
@@ -1561,7 +1653,14 @@ mark.url-match {
     align-items: center;
     justify-content: center;
     text-align: center;
-    transition: background-color 0.2s, color 0.2s;
+    transition: background-color var(--arc-motion-short) var(--arc-easing-standard),
+        color var(--arc-motion-short) var(--arc-easing-standard),
+        border-color var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+.modal-button:active {
+    transform: scale(0.98);
 }
 
 .modal-button:hover {
@@ -1605,6 +1704,7 @@ mark.url-match {
 .modal-bookmark-tree {
     max-height: 200px;
     overflow-y: auto;
+    overscroll-behavior: contain;
     border: 1px solid var(--border-color);
     padding: 5px;
     background-color: var(--main-bg-color);
@@ -1616,7 +1716,7 @@ mark.url-match {
     /* Fallback to accent color */
     text-decoration: none;
     font-size: 14px;
-    transition: color 0.2s;
+    transition: color var(--arc-motion-short) var(--arc-easing-standard);
     display: inline-block;
     margin-top: 5px;
 }
@@ -1652,7 +1752,8 @@ mark.url-match {
     background: transparent;
     cursor: pointer;
     color: var(--text-color-secondary);
-    transition: color 0.2s ease;
+    transition: color var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
 }
 
 .add-to-group-btn svg {
@@ -1678,8 +1779,13 @@ mark.url-match {
     border-radius: 50%;
     cursor: pointer;
     border: 2px solid transparent;
-    transition: border-color 0.2s ease;
+    transition: border-color var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
     box-sizing: border-box;
+}
+
+.color-swatch:active {
+    transform: scale(0.95);
 }
 
 .color-swatch.selected {
@@ -1709,7 +1815,8 @@ mark.url-match {
     align-items: center;
     padding: 8px 12px;
     border-radius: 2px;
-    transition: background-color 0.15s ease-in-out;
+    contain: layout style;
+    transition: background-color var(--arc-motion-short) var(--arc-easing-standard);
     cursor: pointer;
 }
 
@@ -1754,9 +1861,15 @@ mark.url-match {
     line-height: 18px;
     text-align: center;
     color: var(--text-color-secondary);
-    transition: color 0.2s ease, opacity 0.2s ease;
+    transition: color var(--arc-motion-short) var(--arc-easing-standard),
+        opacity var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
     margin-left: 8px;
     opacity: 0;
+}
+
+.linked-tab-close-btn:active {
+    transform: scale(0.98);
 }
 
 .linked-tab-item:hover .linked-tab-close-btn {
@@ -1787,7 +1900,8 @@ mark.url-match {
     cursor: pointer;
     color: var(--text-color-primary);
     font-size: 13px;
-    transition: background-color 0.15s ease;
+    transition: background-color var(--arc-motion-short) var(--arc-easing-standard),
+        color var(--arc-motion-short) var(--arc-easing-standard);
     display: flex;
     align-items: center;
     gap: 8px;
@@ -1875,7 +1989,8 @@ mark.url-match {
 .bookmark-folder.drop-into {
     background-color: var(--element-bg-active-color);
     border-left: 3px solid var(--accent-color);
-    transition: background-color 0.15s ease, border-left 0.15s ease;
+    transition: background-color var(--arc-motion-short) var(--arc-easing-standard),
+        border-color var(--arc-motion-short) var(--arc-easing-standard);
 }
 
 /* Drop indicator line for "before" position */
@@ -1927,12 +2042,18 @@ mark.url-match {
     line-height: 18px;
     text-align: center;
     color: var(--text-color-secondary);
-    transition: color 0.2s ease, opacity 0.2s ease-in-out;
+    transition: color var(--arc-motion-short) var(--arc-easing-standard),
+        opacity var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
     padding: 0;
 
     /* Default Hidden */
     opacity: 0;
     pointer-events: none;
+}
+
+.window-edit-btn:active {
+    transform: scale(0.98);
 }
 
 .window-edit-btn:hover {
@@ -2081,7 +2202,14 @@ mark.url-match {
     cursor: pointer;
     font-size: 12px;
     border-radius: 4px;
-    transition: all 0.2s ease;
+    transition: background-color var(--arc-motion-short) var(--arc-easing-standard),
+        color var(--arc-motion-short) var(--arc-easing-standard),
+        border-color var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+.toggle-btn:active {
+    transform: scale(0.98);
 }
 
 .toggle-btn:hover {
@@ -2204,7 +2332,7 @@ mark.url-match {
     color: var(--text-color-primary);
     font-size: 12px;
     cursor: pointer;
-    transition: background-color 0.2s ease;
+    transition: background-color var(--arc-motion-short) var(--arc-easing-standard);
 }
 
 .collapsible-header:hover {
@@ -2212,7 +2340,7 @@ mark.url-match {
 }
 
 .collapsible-header .chevron-icon {
-    transition: transform 0.2s ease;
+    transition: transform var(--arc-motion-short) var(--arc-easing-standard);
 }
 
 .collapsible-header.expanded .chevron-icon {
@@ -2222,7 +2350,7 @@ mark.url-match {
 .collapsible-content {
     max-height: 0;
     overflow: hidden;
-    transition: max-height 0.25s ease-out, opacity 0.2s ease;
+    transition: opacity var(--arc-motion-short) var(--arc-easing-standard);
     opacity: 0;
 }
 
@@ -2308,7 +2436,7 @@ mark.url-match {
     font-size: 14px;
     font-weight: 500;
     cursor: pointer;
-    transition: background-color 0.2s ease;
+    transition: background-color var(--arc-motion-short) var(--arc-easing-standard);
     text-align: left;
 }
 
@@ -2317,7 +2445,7 @@ mark.url-match {
 }
 
 .settings-section-header.collapsible-toggle .chevron-icon {
-    transition: transform 0.25s ease;
+    transition: transform var(--arc-motion-short) var(--arc-easing-standard);
     flex-shrink: 0;
 }
 
@@ -2329,7 +2457,7 @@ mark.url-match {
     max-height: 0;
     overflow: hidden;
     opacity: 0;
-    transition: max-height 0.3s ease-out, opacity 0.2s ease, padding 0.2s ease;
+    transition: opacity var(--arc-motion-short) var(--arc-easing-standard);
     padding: 0 16px;
     background-color: var(--main-bg-color);
 }
@@ -2414,7 +2542,11 @@ mark.url-match {
     --settings-radius: var(--arc-radius-sm);
     --settings-height: 32px;
     --settings-height-sm: 24px;
-    --settings-transition: all 0.15s ease;
+    --settings-transition: background-color var(--arc-motion-short) var(--arc-easing-standard),
+        color var(--arc-motion-short) var(--arc-easing-standard),
+        border-color var(--arc-motion-short) var(--arc-easing-standard),
+        opacity var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
 }
 
 /* Subsection */
@@ -2521,6 +2653,10 @@ mark.url-match {
     color: var(--text-color-primary);
 }
 
+.settings-icon-button:active {
+    transform: scale(0.98);
+}
+
 .settings-icon-button--danger:hover {
     color: var(--danger-color);
 }
@@ -2583,6 +2719,7 @@ mark.url-match {
     background: var(--element-bg-color);
     border-radius: var(--settings-radius);
     margin-bottom: 10px;
+    contain: layout style;
     transition: var(--settings-transition);
 }
 
@@ -2640,6 +2777,11 @@ mark.url-match {
 .rss-delete-btn:hover {
     background: var(--element-bg-hover-color);
     color: var(--danger-color);
+}
+
+.rss-toggle-btn:active,
+.rss-delete-btn:active {
+    transform: scale(0.98);
 }
 
 .rss-interval-select {
@@ -2701,7 +2843,9 @@ mark.url-match {
     align-items: center;
     padding: var(--list-row-py) 8px;
     cursor: pointer;
-    transition: background-color 0.15s ease-in-out;
+    contain: layout style;
+    transition: background-color var(--arc-motion-short) var(--arc-easing-standard),
+        opacity var(--arc-motion-short) var(--arc-easing-standard);
     border-left: 3px solid transparent;
     position: relative;
 }
@@ -2779,7 +2923,7 @@ mark.url-match {
     align-items: center;
     gap: 4px;
     opacity: 0;
-    transition: opacity 0.2s ease;
+    transition: opacity var(--arc-motion-short) var(--arc-easing-standard);
     margin-left: auto;
     padding-left: 8px;
 }
@@ -2800,11 +2944,18 @@ mark.url-match {
     line-height: 18px;
     text-align: center;
     color: var(--text-color-secondary);
-    transition: color 0.2s ease;
+    transition: color var(--arc-motion-short) var(--arc-easing-standard),
+        opacity var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
     padding: 0;
     display: flex;
     align-items: center;
     justify-content: center;
+}
+
+.reading-list-toggle-read:active,
+.reading-list-delete:active {
+    transform: scale(0.98);
 }
 
 .reading-list-toggle-read:hover {
@@ -2841,7 +2992,14 @@ mark.url-match {
     color: var(--danger-color);
     border-radius: 4px;
     cursor: pointer;
-    transition: all 0.15s ease;
+    transition: background-color var(--arc-motion-short) var(--arc-easing-standard),
+        color var(--arc-motion-short) var(--arc-easing-standard),
+        border-color var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+.reading-list-clear-all:active {
+    transform: scale(0.98);
 }
 
 .reading-list-clear-all:hover {
@@ -2889,7 +3047,13 @@ mark.url-match {
     cursor: pointer;
     margin-right: 4px;
     outline: none;
-    transition: border-color 0.15s ease;
+    transition: border-color var(--arc-motion-short) var(--arc-easing-standard),
+        color var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+.header-select:focus-visible {
+    border-color: var(--accent-color);
+    box-shadow: var(--arc-focus-ring);
 }
 
 .header-select:hover,
@@ -2910,8 +3074,13 @@ mark.url-match {
     display: flex;
     align-items: center;
     justify-content: center;
-    transition: color 0.2s ease;
+    transition: color var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
     font-size: 10px;
+}
+
+.rss-fetch-now-btn:active {
+    transform: scale(0.98);
 }
 
 .rss-fetch-now-btn:hover {
@@ -2957,7 +3126,8 @@ mark.url-match {
     align-items: center;
     gap: 12px;
     z-index: 1000;
-    transition: opacity 0.3s ease, transform 0.3s ease;
+    transition: opacity var(--arc-motion-medium) var(--arc-easing-standard),
+        transform var(--arc-motion-medium) var(--arc-easing-standard);
     border: 1px solid var(--arc-glass-border);
 }
 
@@ -2984,7 +3154,14 @@ mark.url-match {
     font-size: 12px;
     cursor: pointer;
     font-weight: bold;
-    transition: background-color 0.2s ease;
+    transition: background-color var(--arc-motion-short) var(--arc-easing-standard),
+        opacity var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+#toast-undo-btn:active,
+#toast-close-btn:active {
+    transform: scale(0.98);
 }
 
 #toast-undo-btn:hover {
@@ -3036,6 +3213,7 @@ mark.url-match {
     background: var(--element-bg-color);
     position: relative;
     align-self: center;
+    contain: layout style;
 }
 
 .ai-progress__fill {
@@ -3043,7 +3221,6 @@ mark.url-match {
     width: 0%;
     background: var(--accent-color);
     border-radius: 4px;
-    transition: width 0.3s ease;
 }
 
 /* Indeterminate shimmer state */
@@ -3185,7 +3362,14 @@ mark.url-match {
     border: 1px solid var(--accent-color);
     border-radius: 4px;
     cursor: pointer;
-    transition: all 0.2s ease;
+    transition: background-color var(--arc-motion-short) var(--arc-easing-standard),
+        color var(--arc-motion-short) var(--arc-easing-standard),
+        border-color var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+.ai-setup-link-btn:active {
+    transform: scale(0.98);
 }
 
 .ai-setup-link-btn:hover {
@@ -3254,7 +3438,14 @@ mark.url-match {
     color: var(--accent-color);
     font-size: 12px;
     cursor: pointer;
-    transition: all 0.2s ease;
+    transition: background-color var(--arc-motion-short) var(--arc-easing-standard),
+        color var(--arc-motion-short) var(--arc-easing-standard),
+        border-color var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+.empty-state-action-btn:active {
+    transform: scale(0.98);
 }
 
 .empty-state-action-btn:hover {
@@ -3276,6 +3467,8 @@ mark.url-match {
        run off the bottom edge (a second way content could be hidden). */
     max-height: calc(100vh - 16px);
     overflow-y: auto;
+    overscroll-behavior: contain;
+    contain: layout style;
     padding: 8px 12px;
     border-radius: 8px;
 
@@ -3344,13 +3537,64 @@ mark.url-match {
 
 /* --- Accessibility: Reduced Motion --- */
 @media (prefers-reduced-motion: reduce) {
-
     *,
     *::before,
     *::after {
         animation-duration: 0.01ms !important;
         animation-iteration-count: 1 !important;
         transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
+
+    /* Disable continuous, pulsing, shimmer, and spatial entry animations while preserving visible end-states */
+    .newswire-unread-badge,
+    .hover-tooltip__shimmer,
+    .ai-progress.shimmer,
+    #ai-group-btn.loading,
+    .drive-sync-badge.is-syncing,
+    .bookmark-folder.drop-target,
+    #no-search-results,
+    .rss-fetch-status,
+    .context-menu-item.success {
+        animation: none !important;
+    }
+
+    /* Suppress spatial transforms (hover shifts, scale feedback, tooltip slide, chevron spin)
+       without stripping static positioning transforms (#clear-search-btn, #toast-container, chevrons).
+       The SortableJS touch fallback ghost is a clone that keeps .sortable-chosen and follows the
+       finger via an inline transform, so it must stay excluded or it freezes mid-drag. */
+    .tab-item:hover,
+    .tab-item.selected,
+    .bookmark-tag-dot:hover,
+    .hover-tooltip,
+    .sortable-chosen:not(.sortable-fallback) {
+        transform: none !important;
+    }
+
+    #toast-container,
+    #toast-container.hidden {
+        transform: translateX(-50%);
+        transition: none !important;
+    }
+
+    #clear-search-btn:active {
+        transform: translateY(-50%) !important;
+    }
+
+    button:not(#clear-search-btn):active,
+    .color-swatch:active {
+        transform: none !important;
+    }
+
+    .is-chevron .m3-icon,
+    .toggle-chevron,
+    .toggle-chevron::before,
+    .collapsible-header .chevron-icon,
+    .settings-section-header.collapsible-toggle .chevron-icon,
+    .hover-tooltip,
+    .bookmark-tag-dot,
+    .tab-item {
+        transition-property: background-color, color, border-color, opacity !important;
     }
 }
 
@@ -3393,6 +3637,7 @@ mark.url-match {
 .ai-cleanup-list {
     max-height: 240px;
     overflow-y: auto;
+    overscroll-behavior: contain;
 }
 
 .ai-cleanup-row {
@@ -3402,6 +3647,13 @@ mark.url-match {
     padding: 6px 4px;
     border-radius: 4px;
     cursor: pointer;
+    contain: layout style;
+    transition: background-color var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+.ai-cleanup-row:focus-visible {
+    outline: 2px solid var(--accent-color);
+    outline-offset: -2px;
 }
 
 .ai-cleanup-row:hover {
@@ -3519,6 +3771,7 @@ mark.url-match {
 
 .cmd-palette-results {
     overflow-y: auto;
+    overscroll-behavior: contain;
     flex: 1;
     padding: 4px 0;
 }
@@ -3541,6 +3794,13 @@ mark.url-match {
     padding: 6px 12px;
     cursor: pointer;
     color: var(--text-color-primary);
+    contain: layout style;
+    transition: background-color var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+.cmd-palette-row:focus-visible {
+    outline: 2px solid var(--accent-color);
+    outline-offset: -2px;
 }
 
 .cmd-palette-row.active,
@@ -3699,6 +3959,7 @@ mark.url-match {
     margin-bottom: 12px;
     max-height: 320px;
     overflow-y: auto;
+    overscroll-behavior: contain;
 }
 
 .workspace-manage__empty {
@@ -3715,6 +3976,7 @@ mark.url-match {
     gap: 6px;
     padding: 6px 4px;
     border-bottom: 1px solid var(--border-color);
+    contain: layout style;
 }
 
 /* 列主區=切換按鈕(icon + 名稱),點擊即切換。 */
@@ -3792,6 +4054,13 @@ mark.url-match {
     background: var(--element-bg-color);
     color: var(--text-color-primary);
     cursor: pointer;
+    transition: background-color var(--arc-motion-short) var(--arc-easing-standard),
+        border-color var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+.workspace-manage__btn:active {
+    transform: scale(0.98);
 }
 
 .workspace-manage__btn:hover {
@@ -3847,6 +4116,7 @@ mark.url-match {
 .bm-tools__content {
     max-height: 50vh;
     overflow-y: auto;
+    overscroll-behavior: contain;
 }
 
 .bm-tools__intro,
@@ -3875,6 +4145,7 @@ mark.url-match {
     gap: 6px;
     padding: 6px 4px;
     border-bottom: 1px solid var(--border-color);
+    contain: layout style;
 }
 
 .bm-tools__tag-chip {
@@ -3900,7 +4171,7 @@ mark.url-match {
 /* 1px 主題感知描邊(ISSUE-162 B7):純色 8px 圓點對淺色背景的 yellow(1.93:1)
    與深色背景的 grey(~2.7:1)皆低於 WCAG 1.4.11 的 3:1 非文字對比;color-mix
    寫在「消費端規則」而非 :root 自訂屬性,確保跟著當前主題解析。 */
-.bookmark-tag-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; cursor: pointer; transition: transform 0.1s ease; box-sizing: border-box; border: 1px solid color-mix(in srgb, var(--text-color-primary) 45%, transparent); }
+.bookmark-tag-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; cursor: pointer; transition: transform var(--arc-motion-short) var(--arc-easing-standard); box-sizing: border-box; border: 1px solid color-mix(in srgb, var(--text-color-primary) 45%, transparent); }
 .bookmark-tag-dot:hover { transform: scale(1.25); }
 .bookmark-tag-dot[data-color="grey"]   { background: #5f6368; }
 .bookmark-tag-dot[data-color="blue"]   { background: #1a73e8; }
@@ -3912,7 +4183,7 @@ mark.url-match {
 .bookmark-tag-dot[data-color="cyan"]   { background: #007b83; }
 
 /* Tag picker（編輯對話框內與右鍵 popover 共用） */
-.tag-picker__list { display: flex; flex-direction: column; gap: 6px; max-height: 180px; overflow-y: auto; }
+.tag-picker__list { display: flex; flex-direction: column; gap: 6px; max-height: 180px; overflow-y: auto; overscroll-behavior: contain; }
 .tag-picker__row { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .tag-picker__create { margin-top: 8px; background: none; border: none; color: var(--accent-color); cursor: pointer; padding: 4px 0; }
 .tag-picker--popover { padding: 8px; min-width: 180px; }
@@ -3950,6 +4221,13 @@ mark.url-match {
     background: var(--element-bg-color);
     cursor: pointer;
     font-size: 13px;
+    transition: background-color var(--arc-motion-short) var(--arc-easing-standard),
+        border-color var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
+}
+
+.bm-tools__btn:active {
+    transform: scale(0.98);
 }
 
 .bm-tools__btn:hover {
@@ -4087,6 +4365,7 @@ mark.url-match {
 .page-reader-digest {
     max-height: 60vh;
     overflow-y: auto;
+    overscroll-behavior: contain;
     font-size: 13px;
     line-height: 1.55;
 }
@@ -4143,12 +4422,14 @@ mark.url-match {
     animation: pulse-badge 2s infinite;
 }
 
-#newswire-list {
+#newswire-list,
+.newswire-list {
     /* 固定高度約 30 列(隨密度變數縮放),超過改由列表內部捲動找舊訊息
        (BASE-017)。列高 ≈ 內容行 16px + 上下 padding 各 var(--list-row-py)。 */
     max-height: calc(30 * (16px + 2 * var(--list-row-py)));
     overflow-y: auto;
     overscroll-behavior: contain;
+    contain: layout style;
 }
 
 #newswire-list.collapsed {
@@ -4167,6 +4448,9 @@ mark.url-match {
     border-left: 2px solid transparent;
     font-size: 12px;
     color: var(--text-color-primary);
+    contain: layout style;
+    transition: background-color var(--arc-motion-short) var(--arc-easing-standard),
+        opacity var(--arc-motion-short) var(--arc-easing-standard);
 }
 
 .newswire-item--link {
@@ -4174,7 +4458,12 @@ mark.url-match {
 }
 
 .newswire-item--link:hover {
-    background: var(--element-bg-color-hover);
+    background-color: var(--element-bg-hover-color);
+}
+
+.newswire-item--link:focus-visible {
+    outline: 2px solid var(--accent-color);
+    outline-offset: -2px;
 }
 
 /* 點擊開原文後反灰已讀(BASE-020,比照 .reading-list-item.is-read)。 */
@@ -4289,6 +4578,7 @@ mark.url-match {
     gap: 4px;
     max-height: 180px;
     overflow-y: auto;
+    overscroll-behavior: contain;
     margin-bottom: 10px;
 }
 .group-picker-item {
@@ -4298,6 +4588,12 @@ mark.url-match {
     padding: 6px 8px;
     border-radius: 6px;
     cursor: pointer;
+    contain: layout style;
+    transition: background-color var(--arc-motion-short) var(--arc-easing-standard);
+}
+.group-picker-item:focus-visible {
+    outline: 2px solid var(--accent-color);
+    outline-offset: -2px;
 }
 .group-picker-item:hover {
     background: var(--element-bg-hover-color);
@@ -4325,8 +4621,14 @@ mark.url-match {
     border-radius: 6px;
     cursor: pointer;
     min-width: 0;
+    contain: layout style;
+    transition: background-color var(--arc-motion-short) var(--arc-easing-standard);
 }
 .archive-item:hover { background: var(--element-bg-hover-color); }
+.archive-item:focus-visible {
+    outline: 2px solid var(--accent-color);
+    outline-offset: -2px;
+}
 .archive-item-favicon { width: 16px; height: 16px; flex-shrink: 0; }
 .archive-item-content { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .archive-item-title {
@@ -4355,8 +4657,12 @@ mark.url-match {
     padding: 3px;
     border-radius: 4px;
     display: inline-flex;
+    transition: color var(--arc-motion-short) var(--arc-easing-standard),
+        opacity var(--arc-motion-short) var(--arc-easing-standard),
+        transform var(--arc-motion-short) var(--arc-easing-standard);
 }
 .archive-item-btn:hover { opacity: 1; color: var(--danger-color); }
+.archive-item-btn:active { transform: scale(0.98); }
 .archive-empty-state { padding: 8px; font-size: 0.8em; opacity: 0.6; }
 
 /* --- Snooze slot dialog (BASE-024 P3) --- */
