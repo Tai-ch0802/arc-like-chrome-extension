@@ -415,6 +415,10 @@ beforeEach(async () => {
     resetArchiveCache();
     await state.initLinkedTabs();
     await tagManager.initTags();
+    // searchManager keeps module state (hasActiveDomFilter, last query) across tests; clear it so a
+    // test never inherits an active search from the previous one and passes for the wrong reason.
+    document.getElementById('search-box').value = '';
+    await searchManager.handleSearch();
 });
 
 describe('1. #4835079061 — shared reconcileChildrenFast in domUtils.js preserves surviving rows without detach', () => {
@@ -824,6 +828,8 @@ describe('5. #4835079032, #4835079034, #4835079040 — uncapped highlights, adja
             { start: 1, end: 3 },
             { start: 8, end: 9 },
         ]);
+        // Partially overlapping keywords take the per-keyword regex path; touching matches still merge.
+        expect(findHighlightIntervals('abba', 'ab ba')).toEqual([{ start: 0, end: 4 }]);
         const sampleEl = document.createElement('span');
         const pool = createHighlightPool();
         renderPooledHighlight(sampleEl, 'Foo Book', findHighlightIntervals('Foo Book', 'o'), pool, 'title-match');
@@ -1269,6 +1275,78 @@ describe('6. #4835079001 & #4835079007 — sidepanel.js active-tab flashback gua
             expect(document.querySelector('.bookmark-item[data-bookmark-id="11"]')).not.toBeNull();
         } finally {
             consoleErrSpy.mockRestore();
+            jest.useRealTimers();
+        }
+    });
+
+    test('#4835079001 follow-up: a stale batch started by an other-window event never flashes .active back either', async () => {
+        jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick'] });
+        try {
+            jest.resetModules();
+            const fresh = createChromeHarness();
+            mountSidepanelDOM();
+
+            const liveTabs = [
+                { id: 101, windowId: 1, groupId: -1, title: 'Tab 101', url: 'https://101.test', active: true },
+                { id: 102, windowId: 1, groupId: -1, title: 'Tab 102', url: 'https://102.test', active: false },
+            ];
+            const remoteTab = { id: 201, windowId: 2, groupId: -1, title: 'Remote', url: 'https://remote.test', active: true };
+            let deferNextTabsQuery = false;
+            let resolveDeferredTabsQuery = null;
+            fresh.chromeMock.tabs.query.mockImplementation(() => {
+                const snapshot = liveTabs.map((t) => ({ ...t }));
+                if (deferNextTabsQuery) {
+                    deferNextTabsQuery = false;
+                    return new Promise((resolve) => {
+                        resolveDeferredTabsQuery = () => resolve(snapshot);
+                    });
+                }
+                return Promise.resolve(snapshot);
+            });
+            fresh.chromeMock.windows.getAll.mockImplementation(async () => ([
+                { id: 1, incognito: false, type: 'normal', tabs: liveTabs.map((t) => ({ ...t })) },
+                { id: 2, incognito: false, type: 'normal', tabs: [{ ...remoteTab }] },
+            ]));
+
+            bootIsolatedSidepanel();
+            await flushMicrotasks(80);
+            expect(document.querySelector('#tab-list .tab-item[data-tab-id="101"]').classList.contains('active')).toBe(true);
+
+            // An other-window tab update starts an includeOtherWindows batch whose snapshot still has 101 active.
+            deferNextTabsQuery = true;
+            fresh.listeners.tabsOnUpdated[0](201, { title: 'Remote x' }, { ...remoteTab, title: 'Remote x' });
+            jest.advanceTimersByTime(130);
+            await flushMicrotasks(10);
+            jest.advanceTimersByTime(30);
+            await flushMicrotasks(20);
+            expect(typeof resolveDeferredTabsQuery).toBe('function');
+
+            liveTabs[0].active = false;
+            liveTabs[1].active = true;
+            fresh.listeners.tabsOnActivated[0]({ tabId: 102, windowId: 1 });
+
+            const observedActiveIds = [];
+            const recordActive = () => {
+                const activeEl = document.querySelector('#tab-list .tab-item.active');
+                const id = activeEl ? Number(activeEl.dataset.tabId) : null;
+                if (observedActiveIds[observedActiveIds.length - 1] !== id) {
+                    observedActiveIds.push(id);
+                }
+            };
+            const observer = new MutationObserver(recordActive);
+            observer.observe(document.getElementById('tab-list'), { attributes: true, subtree: true, attributeFilter: ['class'] });
+            recordActive();
+
+            resolveDeferredTabsQuery();
+            await flushMicrotasks(30);
+            recordActive();
+            jest.runAllTimers();
+            await flushMicrotasks(40);
+            recordActive();
+            observer.disconnect();
+
+            expect(observedActiveIds).toEqual([102]);
+        } finally {
             jest.useRealTimers();
         }
     });
