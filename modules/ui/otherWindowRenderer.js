@@ -266,9 +266,11 @@ function retryFailedOtherFaviconsOnOnline() {
         const st = tabItem._state;
         const favicon = tabItem._refs && tabItem._refs.favicon;
         if (!st || !favicon || !st.faviconFailed) continue;
-        if (st.faviconFailCount > FAVICON_MAX_RETRIES) continue;
         const nextSrc = resolveFaviconSrc(st.favIconUrl);
         if (nextSrc === FALLBACK_FAVICON) continue;
+        // Connectivity is back: failures counted while offline say nothing about the icon
+        // itself, so grant a fresh retry budget instead of pinning the row to the fallback.
+        st.faviconFailCount = 0;
         st.faviconFailed = false;
         favicon.removeAttribute('src');
         favicon.src = nextSrc;

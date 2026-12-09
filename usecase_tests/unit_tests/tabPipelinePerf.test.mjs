@@ -490,7 +490,7 @@ describe('tabRenderer & splitViewRenderer — keyed DOM reuse, click & focus sta
         expect(el1.dataset.hoverNativeTitle).toBe('Solo Updated\nhttps://a.test/new');
     });
 
-    it('retries failed favicons immediately on loading -> complete, after 30s backoff, or on online event, stopping after 3 retries', () => {
+    it('retries failed favicons immediately on loading -> complete, after 30s backoff, or on online event; renders stop after 3 retries until the next online event', () => {
         let now = 1_000_000;
         const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
         const iconUrl = 'https://docs.example.com/icon.png';
@@ -535,23 +535,40 @@ describe('tabRenderer & splitViewRenderer — keyed DOM reuse, click & focus sta
             expect(removeAttrSpy).toHaveBeenCalledWith('src');
             expect(img.getAttribute('src')).toBe(iconUrl);
 
-            // Failure #3 -> window 'online' event immediately triggers retry #3 without waiting 30s!
+            // Failure #3 -> window 'online' event immediately triggers a retry without waiting 30s,
+            // and resets the retry budget (failures counted while offline say nothing about the icon).
             img.dispatchEvent(new Event('error'));
             removeAttrSpy.mockClear();
             window.dispatchEvent(new Event('online'));
             expect(removeAttrSpy).toHaveBeenCalledWith('src');
             expect(img.getAttribute('src')).toBe(iconUrl);
 
-            // Failure #4 (permanent 404 after 3 retries) -> stops retrying permanently even after +60s or 'online'!
+            // Permanent 404: renders retry 3 more times after the 30s backoff...
+            for (let i = 0; i < 3; i++) {
+                img.dispatchEvent(new Event('error'));
+                removeAttrSpy.mockClear();
+                now += 30_000;
+                tabRenderer.renderTabsAndGroups([
+                    { id: 77, windowId: 1, groupId: -1, status: 'complete', title: `Docs Ready (retry ${i})`, url: 'https://docs.example.com', favIconUrl: iconUrl, active: true },
+                ], [], {});
+                expect(removeAttrSpy).toHaveBeenCalledWith('src');
+            }
+
+            // ...then stop retrying, even after +60s...
             img.dispatchEvent(new Event('error'));
             removeAttrSpy.mockClear();
             now += 60_000;
             tabRenderer.renderTabsAndGroups([
                 { id: 77, windowId: 1, groupId: -1, status: 'complete', title: 'Docs Ready (+91s)', url: 'https://docs.example.com', favIconUrl: iconUrl, active: true },
             ], [], {});
-            window.dispatchEvent(new Event('online'));
             expect(removeAttrSpy).not.toHaveBeenCalled();
             expect(img.getAttribute('src')).toBe('icons/fallback-favicon.svg');
+
+            // ...but the next 'online' event still retries: failures counted while offline say
+            // nothing about the icon itself.
+            window.dispatchEvent(new Event('online'));
+            expect(removeAttrSpy).toHaveBeenCalledWith('src');
+            expect(img.getAttribute('src')).toBe(iconUrl);
             removeAttrSpy.mockRestore();
         } finally {
             nowSpy.mockRestore();

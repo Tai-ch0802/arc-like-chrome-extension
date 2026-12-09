@@ -421,26 +421,31 @@ describe('PR #270 Review 🟡 E (#4835078972) — Favicon 30s backoff, unloaded/
         expect(spyB).toHaveBeenCalledWith('src');
         expect(imgB.getAttribute('src')).toBe(iconB);
 
-        // (e) Permanent 404 cap on Tab B:
-        //     Tab B has already retried twice (failCount will become 3 on next error -> 3rd retry -> failCount = 4 -> stops!)
-        imgB.dispatchEvent(new Event('error')); // failCount = 3 (1 retry remaining)
+        // (e) Permanent 404 cap on Tab B: after the 'online' above reset its budget, renders retry
+        //     at most 3 more times (failCount > FAVICON_MAX_RETRIES stops them)...
+        imgB.dispatchEvent(new Event('error')); // failCount = 1
+        for (let i = 0; i < 3; i++) {
+            spyB.mockClear();
+            now += 30_000;
+            renderThreeTabs('complete', 'complete', 'complete', 3 + i);
+            expect(spyB).toHaveBeenCalledWith('src');
+            imgB.dispatchEvent(new Event('error')); // failCount = 2, 3, 4
+        }
         spyB.mockClear();
-        window.dispatchEvent(new Event('online')); // Retry #3 executes
-        expect(spyB).toHaveBeenCalledTimes(1);
-
-        imgB.dispatchEvent(new Event('error')); // failCount = 4 (> FAVICON_MAX_RETRIES = 3)
-        spyB.mockClear();
-
         now += 120_000;
-        renderThreeTabs('complete', 'complete', 'complete', 3);
-        window.dispatchEvent(new Event('online'));
+        renderThreeTabs('complete', 'complete', 'complete', 6);
         expect(spyB).not.toHaveBeenCalled();
         expect(imgB.getAttribute('src')).toBe('icons/fallback-favicon.svg');
+
+        //     ...until the next 'online' event grants a fresh budget.
+        window.dispatchEvent(new Event('online'));
+        expect(spyB).toHaveBeenCalledWith('src');
+        expect(imgB.getAttribute('src')).toBe(iconB);
 
         // Changing favIconUrl to a new URL resets the counter and loads immediately
         const freshUrl = 'https://example.com/fresh.png';
         imgA.dispatchEvent(new Event('error'));
-        renderThreeTabs('complete', 'complete', 'complete', 4, freshUrl);
+        renderThreeTabs('complete', 'complete', 'complete', 7, freshUrl);
         expect(imgA.getAttribute('src')).toBe(freshUrl);
 
         spyA.mockRestore();
@@ -490,28 +495,117 @@ describe('PR #270 Review 🟡 E (#4835078972) — Favicon 30s backoff, unloaded/
         expect(spy20).toHaveBeenCalledWith('src');
         expect(img20.getAttribute('src')).toBe(iconUrl);
 
-        // Exhaust remaining retries on Tab 20 (already used 1 retry; 2 more retries allowed)
-        img20.dispatchEvent(new Event('error')); // failCount = 2
+        // 'online' retries at once and resets the budget
+        img20.dispatchEvent(new Event('error'));
         spy20.mockClear();
-        window.dispatchEvent(new Event('online')); // Retry #2 via online event
+        window.dispatchEvent(new Event('online'));
         expect(spy20).toHaveBeenCalledTimes(1);
 
-        img20.dispatchEvent(new Event('error')); // failCount = 3
-        spy20.mockClear();
-        now += 30_000;
-        otherWindowRenderer.renderOtherWindowsSection(makeWindows('complete', 'complete', 3), 1, []); // Retry #3
-        expect(spy20).toHaveBeenCalledTimes(1);
-
-        img20.dispatchEvent(new Event('error')); // failCount = 4 -> capped!
+        // Renders then retry at most 3 more times (failCount > FAVICON_MAX_RETRIES stops them)...
+        img20.dispatchEvent(new Event('error')); // failCount = 1
+        for (let i = 0; i < 3; i++) {
+            spy20.mockClear();
+            now += 30_000;
+            otherWindowRenderer.renderOtherWindowsSection(makeWindows('complete', 'complete', 3 + i), 1, []);
+            expect(spy20).toHaveBeenCalledTimes(1);
+            img20.dispatchEvent(new Event('error')); // failCount = 2, 3, 4
+        }
         spy20.mockClear();
         now += 60_000;
-        otherWindowRenderer.renderOtherWindowsSection(makeWindows('complete', 'complete', 4), 1, []);
-        window.dispatchEvent(new Event('online'));
+        otherWindowRenderer.renderOtherWindowsSection(makeWindows('complete', 'complete', 6), 1, []);
         expect(spy20).not.toHaveBeenCalled();
         expect(img20.getAttribute('src')).toBe('icons/fallback-favicon.svg');
 
+        // ...until the next 'online' event.
+        window.dispatchEvent(new Event('online'));
+        expect(spy20).toHaveBeenCalledTimes(1);
+        expect(img20.getAttribute('src')).toBe(iconUrl);
+
         spy20.mockRestore();
         spy21.mockRestore();
+    });
+});
+
+describe.each([
+    ['tabRenderer',
+        (url, tick) => tabRenderer.renderTabsAndGroups([
+            { id: 30, windowId: 1, groupId: -1, status: 'complete', title: `Flaky ${tick}`, url: 'https://example.com/flaky', favIconUrl: url, active: true },
+        ], [], {}),
+        () => tabRenderer.getTabElementsCache().get(30).querySelector('.tab-favicon')],
+    ['otherWindowRenderer',
+        (url, tick) => otherWindowRenderer.renderOtherWindowsSection([
+            { id: 1, type: 'normal', incognito: false, tabs: [{ id: 1, windowId: 1, title: 'Cur', url: 'https://cur.test' }] },
+            { id: 2, type: 'normal', incognito: false, tabs: [
+                { id: 40, windowId: 2, groupId: -1, status: 'complete', title: `Flaky ${tick}`, url: 'https://example.com/flaky', favIconUrl: url },
+            ] },
+        ], 1, []),
+        () => otherWindowRenderer.getOtherTabElementsCache().get(40).querySelector('.tab-favicon')],
+])('PR #270 round 3 — %s favicon retry budget once renders hit the cap', (_name, renderRow, getImg) => {
+    const FALLBACK = 'icons/fallback-favicon.svg';
+    const iconUrl = 'https://example.com/flaky.png';
+    let now;
+    let nowSpy;
+    let tick;
+    const render = (url = iconUrl) => renderRow(url, tick++);
+    const fail = () => getImg().dispatchEvent(new Event('error'));
+    // Long offline spell: the first load and all 3 backoff retries fail, so renders stop retrying.
+    const exhaustRenderRetries = (url = iconUrl) => {
+        fail();
+        for (let i = 0; i < 3; i++) {
+            now += 31_000;
+            render(url);
+            expect(getImg().getAttribute('src')).toBe(url);
+            fail();
+        }
+        now += 31_000;
+        render(url);
+        expect(getImg().getAttribute('src')).toBe(FALLBACK);
+    };
+
+    beforeEach(() => {
+        now = 7_000_000;
+        tick = 0;
+        nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => now);
+        installMockDomAndChrome();
+        tabRenderer.resetTabListeners();
+        otherWindowRenderer.resetOtherWindowCaches();
+        render();
+    });
+
+    afterEach(() => {
+        nowSpy.mockRestore();
+    });
+
+    it('online retries the capped icon and restores the render retry budget, however often the link flaps', () => {
+        exhaustRenderRetries();
+
+        window.dispatchEvent(new Event('online'));
+        expect(getImg().getAttribute('src')).toBe(iconUrl);
+
+        // Server still unreachable right after 'online': renders back off and retry again.
+        fail();
+        now += 31_000;
+        render();
+        expect(getImg().getAttribute('src')).toBe(iconUrl);
+
+        // Captive portal / flapping Wi-Fi: the link keeps coming up while requests fail.
+        for (let i = 0; i < 5; i++) {
+            fail();
+            window.dispatchEvent(new Event('online'));
+            expect(getImg().getAttribute('src')).toBe(iconUrl);
+        }
+    });
+
+    it('a changed favIconUrl loads at once and gets its own retry budget', () => {
+        exhaustRenderRetries();
+
+        const nextUrl = 'https://example.com/next.png';
+        render(nextUrl);
+        expect(getImg().getAttribute('src')).toBe(nextUrl);
+        fail();
+        now += 31_000;
+        render(nextUrl);
+        expect(getImg().getAttribute('src')).toBe(nextUrl);
     });
 });
 

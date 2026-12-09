@@ -35,7 +35,7 @@
   - 啟動首屏並行讀取：將獨立之 `initSectionOrder`、`initWorkspaces`、`tagManager.initTags`、`initReadingListSummary`、`readingListSummaryStore.initSummaries` 合併於單一 `Promise.all` 並行批次完成後再首次繪製，消除多輪序列 storage IPC 並確保首次渲染即具備完整書籤標籤圓點與閱讀清單摘要。
 - **共用 Keyed 增量 DOM 調合（`modules/utils/domUtils.js`、`tabRenderer.js`、`splitViewRenderer.js`、`tabListeners.js`、`otherWindowRenderer.js`）**：
   - 於 `modules/utils/domUtils.js` 統一實作共用 `reconcileChildrenFast`（先移除死節點、再雙端游標對齊並以 `DocumentFragment` 批次插入連續新增區段，存活節點永不脫離 DOM），供全專案 7 個清單渲染器共用（移除重複的個別 reconciler）。
-  - 導入原型 `cloneNode(true)` 冷啟動模板與 `_state` 欄位簽章跳過，徹底消除載入期間點擊吞沒與鍵盤 `document.activeElement` 焦點遺失；`tabRenderer.js` 與 `otherWindowRenderer.js` 實作 Favicon 智慧恢復（載入期失敗於 `complete` 即時重試、任何狀態失敗後 30 秒時間退避重試、最多 3 次上限防永久 404 迴圈，以及 `window` `'online'` 網路恢復即時重試）。
+  - 導入原型 `cloneNode(true)` 冷啟動模板與 `_state` 欄位簽章跳過，徹底消除載入期間點擊吞沒與鍵盤 `document.activeElement` 焦點遺失；`tabRenderer.js` 與 `otherWindowRenderer.js` 實作 Favicon 智慧恢復（載入期失敗於 `complete` 即時重試、任何狀態失敗後 30 秒時間退避重試、render 路徑最多 3 次上限防永久 404 迴圈，以及 `window` `'online'` 網路恢復即時重試並重設重試次數，避免離線期間累積的失敗讓圖示永久停在 fallback）。
 - **冪等 O(1) SortableJS 管理與動態無障礙同步（`dragDropManager.js`）**：
   - 以 `Map<HTMLElement, Sortable>` 追蹤並重用存活容器實例、透過可變 `callbacksRef` 保持最新處理器，僅對新掛載容器初始化並自動銷毀 `!el.isConnected` 之脫離容器；同時讀取並監聽 `matchMedia('(prefers-reduced-motion: reduce)')` 即時同步 `animation: 0 / 150`。
 
