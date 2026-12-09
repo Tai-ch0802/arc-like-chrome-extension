@@ -914,6 +914,62 @@ describe('Spotlight dataProvider — session corpus caching, invalidation, and 1
             nowSpy.mockRestore();
         }
     });
+
+    it('refreshes the warm tabs corpus on tabs.onUpdated, onCreated and onRemoved', async () => {
+        let currentTabs = [
+            { id: 7, windowId: 10, title: 'Git Original Title', url: 'https://git.example.com/one', active: false },
+        ];
+        chrome.tabs.query = jest.fn(async () => currentTabs);
+        dataProvider.invalidateSpotlightCorpus('all');
+        const gitTabTitles = async () =>
+            ((await dataProvider.searchAll('git')).find((g) => g.type === 'tab')?.items || []).map((i) => i.title);
+
+        expect(await gitTabTitles()).toEqual(['Git Original Title']);
+
+        currentTabs = [{ ...currentTabs[0], title: 'Git Renamed Title' }];
+        tabsEvents.onUpdated.emit(7, { title: 'Git Renamed Title' }, currentTabs[0]);
+        expect(await gitTabTitles()).toEqual(['Git Renamed Title']);
+
+        const created = { id: 8, windowId: 10, title: 'Git New Tab', url: 'https://git.example.com/two', active: false };
+        currentTabs = [...currentTabs, created];
+        tabsEvents.onCreated.emit(created);
+        expect(await gitTabTitles()).toEqual(['Git Renamed Title', 'Git New Tab']);
+
+        currentTabs = [created];
+        tabsEvents.onRemoved.emit(7, { windowId: 10, isWindowClosing: false });
+        expect(await gitTabTitles()).toEqual(['Git New Tab']);
+        expect(chrome.tabs.query).toHaveBeenCalledTimes(4);
+    });
+
+    it('keeps prefix-narrowed warm results identical to cold results on a > 32-entry corpus, including non-prefix transitions', async () => {
+        const words = ['Alpha Report', 'Beta Notes', 'Gamma alpha mix'];
+        const manyTabs = Array.from({ length: 60 }, (_, i) => ({
+            id: 1000 + i,
+            windowId: 10,
+            title: `${words[i % 3]} ${i}`,
+            url: `https://site${i}.example.com/${words[i % 3].split(' ')[0].toLowerCase()}`,
+            active: false,
+        }));
+        chrome.tabs.query = jest.fn(async () => manyTabs);
+        const tabIds = (groups) => (groups.find((g) => g.type === 'tab')?.items || []).map((i) => i.id);
+
+        // 'al' -> 'bet' and 'be' -> 'gam' are longer queries that do NOT extend the previous one,
+        // so they must not be answered from the previous prefix's narrowed subset. Every query is
+        // distinct: a repeated query is served from the memo and would skip the narrowing path.
+        const sequence = ['a', 'al', 'bet', 'be', 'gam', 'gamma', 'not', 'notes 1', 'mix'];
+        const cold = new Map();
+        for (const q of sequence) {
+            dataProvider.invalidateSpotlightCorpus('all');
+            cold.set(q, tabIds(await dataProvider.searchAll(q)));
+        }
+        expect(cold.get('bet').length).toBeGreaterThan(0);
+        expect(cold.get('gam').length).toBeGreaterThan(0);
+
+        dataProvider.invalidateSpotlightCorpus('all');
+        for (const q of sequence) {
+            expect({ q, ids: tabIds(await dataProvider.searchAll(q)) }).toEqual({ q, ids: cold.get(q) });
+        }
+    });
 });
 
 describe('spotlightController — O(1) keyboard selection movement and keyed row reuse', () => {
@@ -1013,5 +1069,45 @@ describe('spotlightController — O(1) keyboard selection movement and keyed row
         expect(alt2.defaultPrevented).toBe(false);
         expect(rows[5].classList.contains('active')).toBe(true);
         expect(window.close).not.toHaveBeenCalled();
+
+        inputEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageUp', bubbles: true }));
+        expect(rows[0].classList.contains('active')).toBe(true);
+    });
+
+    it('executes the clicked row rather than the active one, and updates reused rows in place', async () => {
+        window.close = jest.fn();
+        const inputEl = document.getElementById('spotlight-input');
+        const resultsEl = document.getElementById('spotlight-results');
+        const rowWithTitle = (title) => Array.from(resultsEl.querySelectorAll('.cmd-palette-row'))
+            .find((r) => r.querySelector('.cmd-palette-title')?.textContent === title);
+
+        inputEl.value = 'Project Tab';
+        await spotlightController.refresh();
+        const rows = Array.from(resultsEl.querySelectorAll('.cmd-palette-row'));
+        expect(rows[0].classList.contains('active')).toBe(true);
+
+        // A reused row must pick up a renamed title and a new favicon.
+        const rowBefore = rowWithTitle('Project Tab 3');
+        expect(rowBefore).toBeDefined();
+        const baseQuery = chrome.tabs.query.getMockImplementation();
+        chrome.tabs.query = jest.fn(async () => (await baseQuery()).map((t) => (t.id === 503
+            ? { ...t, title: 'Project Tab 3 Renamed', favIconUrl: 'https://project.dev/new-icon.png' }
+            : t)));
+        tabsEvents.onUpdated.emit(503, { title: 'Project Tab 3 Renamed' }, { id: 503 });
+        await spotlightController.refresh();
+
+        const rowAfter = rowWithTitle('Project Tab 3 Renamed');
+        expect(rowAfter).toBe(rowBefore);
+        expect(rowAfter.querySelector('img')?.getAttribute('src')).toBe('https://project.dev/new-icon.png');
+
+        // Clicking a non-active row runs that row's handler.
+        expect(rowAfter.classList.contains('active')).toBe(false);
+        rowAfter.querySelector('.cmd-palette-title').click();
+        for (let i = 0; i < 10 && window.close.mock.calls.length === 0; i++) {
+            await new Promise((r) => setTimeout(r, 0));
+        }
+        expect(chrome.tabs.update).toHaveBeenCalledWith(503, { active: true });
+        expect(chrome.tabs.update).not.toHaveBeenCalledWith(500, { active: true });
+        expect(window.close).toHaveBeenCalled();
     });
 });
