@@ -37,6 +37,7 @@ Chrome 의 네이티브 수직 탭(2025)은 탭을 수직으로 보여줄 뿐. *
 Have thousands of bookmarks? No problem!
 - **Dynamic Rendering**: Switched from Virtual Scrolling to an efficient Dynamic Rendering mechanism, ensuring smooth performance with better compatibility.
 - **Smooth Experience**: Navigate through large bookmark libraries effortlessly without lag.
+- **많아도 매끄럽게**: 사이드바를 업데이트할 때 기존 행을 재사용하고 실제로 바뀐 부분만 처리합니다. 탭과 북마크가 많아도 빠르게 반응하며, '다른 창'에서 펼쳐 둔 창도 이제 백그라운드 업데이트 중에 접히지 않습니다.
 
 ### 🪟 Cross-Window Management
 - **Window Overview**: View tabs from all open Chrome windows directly in the sidebar, not just the current one.

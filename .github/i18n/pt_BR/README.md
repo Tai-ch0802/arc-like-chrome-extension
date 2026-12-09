@@ -54,6 +54,7 @@ Este é o nosso recurso mais poderoso! Quando você abre um favorito na barra la
 Tem milhares de favoritos? Sem problemas!
 - **Renderização dinâmica**: Mudamos da rolagem virtual para um mecanismo eficiente de renderização dinâmica, garantindo desempenho suave com melhor compatibilidade.
 - **Experiência fluida**: Navegue por grandes bibliotecas de favoritos sem esforço e sem lentidão.
+- **Fluidez em grande escala**: As atualizações da barra lateral reaproveitam as linhas existentes e só mexem no que realmente mudou — grandes coleções de guias e favoritos continuam ágeis, e as janelas que você expande em Outras Janelas não se recolhem mais durante as atualizações em segundo plano.
 
 ### 🪟 Gerenciamento entre Janelas
 - **Visão Geral das Janelas**: Visualize abas de todas as janelas abertas do Chrome diretamente na barra lateral, não apenas da janela atual.
