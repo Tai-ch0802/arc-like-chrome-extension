@@ -37,7 +37,7 @@ Vertical tabs ของ Chrome (2025) แค่แสดงแท็บแนว
 Have thousands of bookmarks? No problem!
 - **Dynamic Rendering**: Switched from Virtual Scrolling to an efficient Dynamic Rendering mechanism, ensuring smooth performance with better compatibility.
 - **Smooth Experience**: Navigate through large bookmark libraries effortlessly without lag.
-- **อัปเดตเฉพาะส่วนที่เปลี่ยน**: แท็บ หน้าต่างอื่น บุ๊กมาร์ก รายการที่ต้องอ่าน คลังเก็บ และฟีดข่าว จะอัปเดตเฉพาะแถวที่เปลี่ยนจริงแทนการสร้างรายการใหม่ทั้งหมด แม้มีแท็บและบุ๊กมาร์กจำนวนมาก แถบด้านข้างก็ยังตอบสนองไว และหน้าต่างที่คุณขยายไว้ในหน้าต่างอื่นจะไม่ถูกยุบระหว่างการอัปเดตเบื้องหลัง
+- **ลื่นไหลแม้ข้อมูลเยอะ**: เมื่ออัปเดต แถบด้านข้างจะใช้แถวเดิมซ้ำและจัดการเฉพาะส่วนที่เปลี่ยนจริงเท่านั้น แม้มีแท็บและบุ๊กมาร์กจำนวนมากก็ยังตอบสนองไว และหน้าต่างที่คุณขยายไว้ในหน้าต่างอื่นจะไม่ถูกยุบระหว่างการอัปเดตเบื้องหลังอีกต่อไป
 
 ### 🪟 Cross-Window Management
 - **Window Overview**: View tabs from all open Chrome windows directly in the sidebar, not just the current one.

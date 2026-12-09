@@ -37,7 +37,7 @@ Hemos reinventado Chrome por completo, introduciendo un panel lateral moderno qu
 ¿Tienes miles de marcadores? ¡No hay problema!
 - **Renderizado Dinámico**: Cambiamos del desplazamiento virtual a un mecanismo de renderizado dinámico eficiente, asegurando un rendimiento fluido con mejor compatibilidad.
 - **Experiencia Fluida**: Navega a través de grandes bibliotecas de marcadores sin esfuerzo y sin retrasos.
-- **Actualizaciones incrementales**: Pestañas, Otras ventanas, marcadores, lista de lectura, archivo y Noticias en vivo solo actualizan las filas que realmente cambiaron en lugar de reconstruir listas completas: las sesiones grandes siguen fluidas y las ventanas que expandes en Otras ventanas permanecen abiertas durante las actualizaciones en segundo plano.
+- **Fluidez a gran escala**: Las actualizaciones de la barra lateral reutilizan las filas existentes y solo tocan lo que realmente cambió: las colecciones grandes de pestañas y marcadores siguen fluidas, y las ventanas que expandes en Otras ventanas ya no se contraen durante las actualizaciones en segundo plano.
 
 ### 🪟 Gestión entre Ventanas (Cross-Window Management)
 - **Visión General de Ventanas**: Vea pestañas de todas las ventanas abiertas de Chrome directamente en la barra lateral.

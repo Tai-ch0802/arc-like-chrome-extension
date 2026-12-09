@@ -66,7 +66,7 @@ This is our most powerful feature! When you open a bookmark from the sidebar, we
 Have thousands of bookmarks? No problem!
 - **Dynamic Rendering**: Switched from Virtual Scrolling to an efficient Dynamic Rendering mechanism, ensuring smooth performance with better compatibility.
 - **Smooth Experience**: Navigate through large bookmark libraries effortlessly without lag.
-- **Incremental Updates**: Tabs, Other Windows, bookmarks, reading list, archive and News Feed now update only the rows that changed instead of rebuilding whole lists — large sessions stay responsive, and windows you expand under Other Windows stay open during background updates.
+- **Smooth at Scale**: Sidebar updates reuse existing rows and only touch what actually changed, so large tab and bookmark collections stay responsive — and windows you expand under Other Windows no longer collapse during background updates.
 
 ### 🪟 Cross-Window Management
 - **Window Overview**: View tabs from all open Chrome windows directly in the sidebar, not just the current one.
