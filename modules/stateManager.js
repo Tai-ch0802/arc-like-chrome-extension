@@ -919,15 +919,14 @@ function flattenBookmarkTree(nodes, pathStack = [], result = []) {
  * When `persistInBackground: true` is specified (live bookmark updates), in-memory caches are
  * updated immediately so visible DOM repaint is never blocked behind storage serialization.
  *
- * @param {{persistInBackground?: boolean, throwOnError?: boolean}} [options]
+ * Errors are logged and swallowed: callers still repaint from their own `getTree`.
+ *
+ * @param {{persistInBackground?: boolean}} [options]
  */
-export async function buildBookmarkCache({ persistInBackground = false, throwOnError = false } = {}) {
+export async function buildBookmarkCache({ persistInBackground = false } = {}) {
   try {
     const tree = await fetchBookmarkTree();
     if (!tree || !tree[0] || !tree[0].children) {
-      if (throwOnError) {
-        throw new Error('Bookmark tree unavailable');
-      }
       return;
     }
     bookmarkTreeCache = tree;
@@ -943,9 +942,6 @@ export async function buildBookmarkCache({ persistInBackground = false, throwOnE
     }
   } catch (error) {
     console.error('[stateManager] Error building bookmark cache:', error);
-    if (throwOnError) {
-      throw error;
-    }
   }
 }
 

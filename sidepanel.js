@@ -262,7 +262,7 @@ function syncAndRefreshBookmarks() {
             do {
                 bookmarkCacheSyncQueued = false;
                 try {
-                    await state.buildBookmarkCache({ persistInBackground: true, throwOnError: true });
+                    await state.buildBookmarkCache({ persistInBackground: true });
                     await refreshBookmarks();
                 } catch (err) {
                     console.error('[bookmarks] refresh failed:', err);

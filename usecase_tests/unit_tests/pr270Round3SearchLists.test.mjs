@@ -1226,4 +1226,50 @@ describe('6. #4835079001 & #4835079007 — sidepanel.js active-tab flashback gua
             jest.useRealTimers();
         }
     });
+
+    test('#4835079007 follow-up: one transient getTree failure in the cache sync still repaints the new bookmark', async () => {
+        jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick'] });
+        const consoleErrSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            jest.resetModules();
+            const fresh = createChromeHarness();
+            mountSidepanelDOM();
+            const makeTree = (children) => [{ id: '0', title: '', children: [{ id: '1', title: 'Bookmarks Bar', parentId: '0', children }] }];
+            const initial = { id: '10', title: 'Initial Bookmark', url: 'https://init.test', parentId: '1' };
+            fresh.setMockTree(makeTree([initial]));
+
+            bootIsolatedSidepanel();
+            await flushMicrotasks(80);
+            document.querySelector('#bookmark-list .bookmark-folder[data-bookmark-id="1"]').click();
+            await flushMicrotasks(20);
+            expect(document.querySelector('.bookmark-item[data-bookmark-id="10"]')).not.toBeNull();
+
+            // Only the cache rebuild's getTree fails and no second event is queued. The repaint fetches
+            // its own tree, so the new bookmark must still appear (BASE ran the two independently).
+            fresh.setMockTree(makeTree([initial, { id: '11', title: 'Brand New Bookmark', url: 'https://new.test', parentId: '1' }]));
+            let failNext = true;
+            fresh.chromeMock.bookmarks.getTree.mockImplementation((cb) => {
+                if (failNext) {
+                    failNext = false;
+                    fresh.chromeMock.runtime.lastError = { message: 'Transient getTree failure' };
+                    if (cb) cb(undefined);
+                    fresh.chromeMock.runtime.lastError = undefined;
+                    return undefined;
+                }
+                const current = fresh.getMockTree();
+                if (cb) cb(current);
+                return Promise.resolve(current);
+            });
+
+            fresh.listeners.bookmarksOnCreated[0]('11', { id: '11', title: 'Brand New Bookmark' });
+            jest.advanceTimersByTime(260);
+            await flushMicrotasks(60);
+
+            expect(failNext).toBe(false);
+            expect(document.querySelector('.bookmark-item[data-bookmark-id="11"]')).not.toBeNull();
+        } finally {
+            consoleErrSpy.mockRestore();
+            jest.useRealTimers();
+        }
+    });
 });
