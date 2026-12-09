@@ -44,6 +44,7 @@
   - 維護 `bookmarkId <-> Set<tabId/bookmarkId>` 雙向索引、`normalizedUrl -> Set<bookmarkId>` 索引與 `bookmarkByIdMap`，使關聯查詢與資料夾展開判斷皆降為 O(1)。
   - `addLinkedTab`、`removeLinkedTabByTabId`、`removeLinksByBookmarkId` 在無實際變動時 O(1) 短路返回 `false`，避免無謂 `chrome.storage` 寫入。
   - `bookmarkCache` 建置／載入時於記憶體附加不可列舉（`enumerable: false`）之 `_lowerTitle`、`_lowerUrl`、`_domain`，持久化 `chrome.storage.local` schema 100% 不變。
+  - 書籤事件先在記憶體重建快取並立即重繪，`chrome.storage.local` 寫入改在背景進行（`persistInBackground`）；快取重建失敗只記 log，不阻擋重繪自行讀取書籤樹（與 BASE 兩者各自獨立的行為一致）。
 - **書籤樹、閱讀清單與封存區 Keyed 節點重用（`bookmarkRenderer.js`、`readingListRenderer.js`、`archiveRenderer.js`）**：
   - `bookmarkRenderer.js` 建立 `node.id` 節點池、`cloneNode(true)` 模板、渲染簽章跳過、共用 `domUtils.reconcileChildrenFast` 與無上限 `domUtils.renderPooledHighlight`（零 `innerHTML` 之增量伸縮 `Text`/`<mark>` 節點池）、非 `http(s)` URL 快取 `new URL(url).hostname` 網域回退（如 `chrome://settings` 顯示 `settings`）、資料夾 `title = node.title` 契約維持、收合資料夾延遲子樹渲染與頂層陳舊 ID 回收。
   - `readingListRenderer.js`（以 `url` 為鍵，首次渲染先 `await` 排序偏好避免初始順序閃動，後續暖渲染走記憶體快取並經 `settingsBridge` 派發 `readingListSortOrderChanged` 同步，忽略舊版 `storage.sync` legacy key）與 `archiveRenderer.js`（以 `id` 為鍵）全面改用共用 `reconcileChildrenFast` 並保留焦點與 `sectionContentRerendered` 事件。
@@ -54,13 +55,13 @@
   - 以 `WeakMap<Element, CachedRowMeta>` 快取每列小寫標題、網域、子節點參照及跨視窗父／祖父容器參照（群組容器跨「其他視窗」搬移時自動失效重解 `resolvedWindowId`）；採「純讀取比對 → 批次寫入 DOM」兩階段分離，並共用 `domUtils.renderPooledHighlight` 原地更新 `.nodeValue`（無 4 個 `<mark>` 上限，`findHighlightIntervals` 單一與多 RegExp 路徑一致合併相鄰命中區間）。
   - 以 `tagManager` 反向標籤集合加速 `tag:` 書籤過濾，搭配 `getBookmarkRenderGeneration()` 防止搜尋中書籤刷新略過篩選；快速連續輸入採 90ms 可取消合併，程式化 `await handleSearch()` 維持同步確定性。
 - **Spotlight 工作階段候選集快取、100% BASE 排序語意與 O(1) 鍵盤導覽（`dataProvider.js`、`searchContext.js`、`spotlightController.js`）**：
-  - Spotlight 開啟期間快取預計算 `_lowerSearchText` 之候選語料，搭配 Chrome 事件分域單調版本失效（含 `chrome.tabs.onReplaced`）、單調建置世代 `corpusBuildEpoch`（確保 TTL 重建同步使查詢 memo 失效）與前綴增量收斂，同時**100% 維持 BASE 既有比對與排序契約**（空查詢維持 `chrome.tabs.query` 自然順序、單字與多字查詢維持整段子字串命中位置排序與穩定 tie-break、`tag:` 查詢維持書籤順序）。
+  - Spotlight 開啟期間快取預計算 `_lowerSearchText` 之候選語料，搭配 Chrome 事件分域單調版本失效（含 `chrome.tabs.onReplaced`）、單調建置世代 `corpusBuildEpoch`（確保 TTL 重建同步使查詢 memo 失效）與前綴增量收斂（進行中的語料建置僅在同版本時共用：事件使版本遞增後的查詢一律重新讀取，不沿用事件前的 IPC 快照），同時**100% 維持 BASE 既有比對與排序契約**（空查詢維持 `chrome.tabs.query` 自然順序、單字與多字查詢維持整段子字串命中位置排序與穩定 tie-break、`tag:` 查詢維持書籤順序）。
   - `spotlightController.js` 改為 O(1) 切換前後 active 列、rAF 合併捲動、共用 `reconcileChildrenFast` 與 keyed 列節點池重用（零圖示閃爍、動態 subtitle 重掛載、維持無 subtitle 動作列乾淨 DOM 契約），並支援**跨平台 `Ctrl+N/P`**（Spotlight 以 `chrome.windows.create({ type: 'popup' })` 建立 `TYPE_APP_POPUP` 視窗，Chromium `IsReservedCommandOrKey` 不保留瀏覽器快捷鍵）與 `PageUp/Down` 快速捲頁。
 
 ### Track 4 — 非重排 CSS 過渡、快訊原生捲動錨定與範圍感知 Hover 抑制（`css-ux-fluency`）
 - **CSS Containment、非重排過渡與全域 Reduced Motion（`sidepanel.css`、`options.css`）**：
   - 全面移除 `transition: all` 及 `max-height`/`filter`/`box-shadow` 等觸發 Layout/Reflow 的過渡，僅保留純合成器屬性（`opacity`、`transform`）與不觸發 Layout/Reflow 的僅重繪屬性（`background-color`、`color`、`border-color`），動畫基準 `--arc-anim-duration-fast` 維持 `120ms`（`cubic-bezier(0.2, 0, 0, 1)`）；移除常駐 `.tab-item` `will-change` 圖層膨脹。
-  - 為拖曳容器與變動高度清單列採用安全 `contain: layout style`（移除與不同密度列高不符之 `contain-intrinsic-size: auto 34px` / `content-visibility: auto`，避免捲軸跳動）；捲動容器補齊 `overscroll-behavior: contain`，並於 `@media (prefers-reduced-motion: reduce)` 首段恢復全域 `*, *::before, *::after` `0.01ms !important` 規則（壓制 SortableJS 行內過渡樣式）。
+  - 為拖曳容器與變動高度清單列採用安全 `contain: layout style`（移除與不同密度列高不符之 `contain-intrinsic-size: auto 34px` / `content-visibility: auto`，避免捲軸跳動）；捲動容器補齊 `overscroll-behavior: contain`，並於 `@media (prefers-reduced-motion: reduce)` 首段恢復全域 `*, *::before, *::after` `0.01ms !important` 規則（壓制 SortableJS 行內過渡樣式）；同一區塊以 `transform: none !important` 停用 hover 位移與縮放回饋時，排除 SortableJS 觸控 fallback 鏡像（`.sortable-chosen:not(.sortable-fallback)`），因為鏡像靠行內 `transform` 跟隨手指，被覆寫會在拖曳中凍結。
 - **快訊突發批次插列與原生 Scroll Anchoring（`modules/ui/newswireRenderer.js`）**：
   - 以 microtask 合併同週期突發事件流為單一 `DocumentFragment` 插入與單次 `sectionContentRerendered` 派發，搭配 `rowPool` 列回收池、`rowsById` O(1) 已讀索引與零 ICU 整數台北時間格式化；移除 `prependEvents` 中手動讀取 `scrollHeight` 與覆寫 `scrollTop` 之邏輯，完全交由瀏覽器原生 `overflow-anchor: auto` 處理，確保未達上限（如 60 列）與到達 300 列上限（底部同步修剪）時可視列皆穩定錨定於 `±1px` 內且零強制同步 reflow。
 - **範圍感知捲動 Hover 取消與單趟定位（`hoverSummarizeManager.js`、`hoverTooltip.js`）**：
@@ -79,6 +80,7 @@
 4. **閒置空查詢短路**：當搜尋框為空且無作用中 DOM 過濾／高亮時，背景分頁或書籤刷新呼叫的 `search.handleSearch()` 直接 O(1) 返回（不派發冗餘 `searchResultUpdated`、亦不再閃現 `"Searching..."` 載入字樣）。
 5. **全域 `[hidden]` 防禦與 `#reading-list` 高度上限解除**：新增 `[hidden] { display: none !important; }` 確保自訂 `display: flex/grid` 元件套用 HTML `hidden` 屬性時必定隱藏；移除 `#reading-list` 原 `max-height: 2000px` 硬上限，一併修復閱讀清單項目較多時遭截斷的問題。
 6. **封存項目鍵盤與焦點連續性**：焦點位於 `.archive-item` 時除 `Enter` 外亦支援按 `Space` 鍵觸發還原／喚醒，並在清單增量更新時維持焦點落點；微互動補充輕量 `:active { transform: scale(0.98) }`（於 `prefers-reduced-motion: reduce` 下完全停用），Spotlight 彈窗額外支援跨平台 `Ctrl+N/P` 與 `PageUp/PageDown` 鍵盤導覽。
+7. **動畫時長與緩動曲線基準調整**：`--arc-anim-duration-normal` 由 `250ms` 改為 `220ms`、`--arc-anim-duration-slow` 由 `400ms` 改為 `360ms`；`--arc-anim-easing-out` 由 `cubic-bezier(0.16, 1, 0.3, 1)` 改為 `cubic-bezier(0.2, 0, 0, 1)`，並新增同值的 `--arc-anim-easing-snappy` 作為 `--arc-easing-standard`；設定頁 `--settings-transition` 由 `all 0.15s ease` 改為只過渡 `background-color`／`color`／`border-color`／`opacity`／`transform`，時長 `120ms`（`--arc-motion-short`）。中長動畫因此略快、收尾較俐落；`--arc-anim-duration-fast`（`120ms`）不變。
 
 ## 量化效能基準實測結果（Before `main @ 82fe3c2` vs After `perf/fluency-and-speed-overhaul`）
 
@@ -111,6 +113,7 @@
   - `usecase_tests/unit_tests/uiFluencyPerf.test.mjs`
   - `usecase_tests/unit_tests/pr270ReviewFixes.test.mjs`
   - `usecase_tests/unit_tests/pr270Round3SearchLists.test.mjs`
+  - `usecase_tests/unit_tests/spotlightInflightCorpus.test.mjs`
 - **修改檔案**：
   - 共用 DOM 工具：`modules/utils/domUtils.js`（集中 `reconcileChildrenFast`、`createHighlightPool`、`renderPooledHighlight`）
   - 分頁與拖曳管線：`sidepanel.js`、`modules/ui/tabRenderer.js`、`modules/ui/tab/tabListeners.js`、`modules/ui/tab/splitViewRenderer.js`、`modules/ui/otherWindowRenderer.js`、`modules/dragDropManager.js`
@@ -125,17 +128,18 @@
 
 ## Test Impact
 
-- **新增真實 Chrome Puppeteer E2E 回歸測試（`usecase_tests/puppeteer_tests/newswire_scroll_anchoring.test.js`，4 項版面與互動測試）**：
+- **新增真實 Chrome Puppeteer E2E 回歸測試（`usecase_tests/puppeteer_tests/newswire_scroll_anchoring.test.js`，5 項版面與互動測試）**：
   - 快訊列表達 300 列上限捲動至 `scrollTop = 600` 後，連續送入 `+1` 與 `+3` 則即時事件，可視追蹤列位置維持 `±1px` 內不跳動（未修前 `cc2ac8b` 實測偏移 `24px -> 70px -> 208px` FAIL，修復後穩定維持 `24px -> 24px -> 24px` PASS）。
   - 快訊列表未達上限（60 列）捲動後連續送入 `+1` 與 `+3` 則即時事件，可視追蹤列位置同樣維持 `±1px` 內（防止退回 BASE 向上跳列舊況）。
   - 開啟 `prefers-reduced-motion: reduce` 時，即使模擬 SortableJS 寫入行內 `style="transition: transform 150ms"`，`.tab-group-header`、`.bookmark-item`、`.tab-item` 之 computed `transition-duration` 皆被全域規則壓制至 `<= 0.001s`。
+  - 開啟 `prefers-reduced-motion: reduce` 時，SortableJS 觸控 fallback 鏡像（`.sortable-chosen.sortable-fallback`）的行內 `transform` 不被覆寫，一般 `.sortable-chosen` 列仍為 `none`（未修前鏡像在真實 Chrome 觸控拖曳中凍結）。
   - 游標懸停於 `.tab-item` 顯示 Hover 摘要氣泡時，捲動 `#newswire-list` 或插入新快訊不會誤關摘要氣泡；捲動 `window`/`document` 則立即關閉氣泡。
-- **新增單元測試（6 個測試套件，涵蓋演算法不變式與兩輪 PR #270 審查行為回歸）**：
-  - `tabPipelinePerf.test.mjs`、`bookmarkStatePerf.test.mjs`、`searchSpotlightPerf.test.mjs`、`uiFluencyPerf.test.mjs`、`pr270ReviewFixes.test.mjs`、`pr270Round3SearchLists.test.mjs`（移除所有牆鐘耗時門檻與測試專用匯出鉤子，全數改為確定性行為斷言）。
+- **新增單元測試（7 個測試套件，涵蓋演算法不變式與三輪 PR #270 審查行為回歸）**：
+  - `tabPipelinePerf.test.mjs`、`bookmarkStatePerf.test.mjs`、`searchSpotlightPerf.test.mjs`、`uiFluencyPerf.test.mjs`、`pr270ReviewFixes.test.mjs`、`pr270Round3SearchLists.test.mjs`、`spotlightInflightCorpus.test.mjs`（移除所有牆鐘耗時門檻與測試專用匯出鉤子，全數改為確定性行為斷言）。
 
 ## 驗收條件
 
 - [x] **量化效能顯著提升（整體加權幾何平均吞吐量 ≥ 3.0x）**：`tools/perf-benchmark.mjs` 連續兩輪背靠背對照 `origin/main @ 82fe3c2` 實測加權幾何平均吞吐量達 **`6.62x ~ 7.00x`（`+562.2% ~ +599.9%`）**、五項總牆鐘耗時縮減 **`-72.2% ~ -72.5%`（`3.60x ~ 3.63x`）**、DOM 節點建立減少 **`-95.1%`**（`44,594 → 2,195`）、`innerHTML` 寫入減少 **`-96.7%`**（`75,503 → 2,455`）。
 - [x] **DOM 節點、焦點與真實瀏覽器捲動錨定穩定性**：背景分頁更新、書籤刷新、閱讀清單與封存更新皆透過共用 `domUtils.reconcileChildrenFast` 就地重用未變更之 `HTMLElement`（刪除首列不拆裝其餘存活列）；快訊列表於未達上限與 300 列上限下經真實 Chrome Puppeteer 驗證捲動位置穩定錨定（`±1px`），且無關內層捲動不誤關分頁 Hover 摘要。
 - [x] **搜尋、Spotlight 與無障礙零退化**：側邊欄多關鍵字／`tag:`／非 `http(s)` 網域行／無上限相鄰合併 `<mark>`／跨他窗搬移群組搜尋、Spotlight 工作階段快取下之 **100% BASE 比對與排序語意**／跨平台 `Ctrl+N/P`／`tabs.onReplaced` 失效，以及全域 `prefers-reduced-motion: reduce`（含 Sortable `animation: 0`）皆經驗證符合契約。
-- [x] **品質門檻全數通過**：`lint-check.sh` 零嚴重問題、`npm run test:unit`（**77/77 suites, 1,089/1,089 tests**，合併 `main` #272 後 CI 亦同步執行）全數通過、Puppeteer E2E（`newswire_scroll_anchoring.test.js` + 11 個目標 `happy_path_*` 套件共 **12/12 suites, 33/33 tests**）全數通過、`make && make release` 雙打包驗證乾淨無遺漏。
+- [x] **品質門檻全數通過**：`lint-check.sh` 零嚴重問題、`npm run test:unit`（**78/78 suites, 1,101/1,101 tests**，合併 `main` #272 後 CI 亦同步執行）全數通過、完整 Puppeteer E2E（`npm test`：**58/58 suites、176/176 tests**，另有 2 個本來就 `describe.skip` 的效能 suite；含 `newswire_scroll_anchoring.test.js` 5/5）全數通過、`make && make release` 雙打包驗證乾淨無遺漏。
