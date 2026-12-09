@@ -49,11 +49,13 @@ let tabsCorpus = null;
 let tabsCorpusVersion = -1;
 let tabsCorpusAt = 0;
 let tabsInFlightPromise = null;
+let tabsInFlightVersion = -1;
 
 let rlCorpus = null;
 let rlCorpusVersion = -1;
 let rlCorpusAt = 0;
 let rlInFlightPromise = null;
+let rlInFlightVersion = -1;
 
 let bookmarksCorpus = null;
 let bookmarksByIdMap = null;
@@ -119,13 +121,16 @@ async function ensureTabsCorpus(now) {
         return tabsCorpus;
     }
 
-    if (tabsInFlightPromise) {
+    // Share an in-flight build only for the same version. A keystroke issued after a tabs event
+    // bumped the version must query again instead of reusing the pre-event IPC snapshot
+    // (BASE queried on every keystroke, so it never showed stale tabs).
+    if (tabsInFlightPromise && tabsInFlightVersion === versions.tabs) {
         return tabsInFlightPromise;
     }
 
     const targetVersion = versions.tabs;
 
-    tabsInFlightPromise = (async () => {
+    const build = (async () => {
         const queryFn = typeof chrome !== 'undefined' ? chrome.tabs?.query : null;
         const allTabs = typeof queryFn === 'function'
             ? await Promise.resolve(queryFn.call(chrome.tabs, {})).catch(() => [])
@@ -165,11 +170,13 @@ async function ensureTabsCorpus(now) {
             tabsCorpusVersion = targetVersion;
             tabsCorpusAt = Date.now();
         }
-        tabsInFlightPromise = null;
+        if (tabsInFlightPromise === build) tabsInFlightPromise = null;
         return indexed;
     })();
 
-    return tabsInFlightPromise;
+    tabsInFlightPromise = build;
+    tabsInFlightVersion = targetVersion;
+    return build;
 }
 
 async function ensureReadingListCorpus(now) {
@@ -183,13 +190,14 @@ async function ensureReadingListCorpus(now) {
         return rlCorpus;
     }
 
-    if (rlInFlightPromise) {
+    // Same rule as tabs: never hand a post-event keystroke a pre-event in-flight snapshot.
+    if (rlInFlightPromise && rlInFlightVersion === versions.readingList) {
         return rlInFlightPromise;
     }
 
     const targetVersion = versions.readingList;
 
-    rlInFlightPromise = (async () => {
+    const build = (async () => {
         const entries = await readingListManager.getAllEntries().catch(() => []);
         const indexed = new Array(entries.length);
         for (let i = 0; i < entries.length; i++) {
@@ -216,11 +224,13 @@ async function ensureReadingListCorpus(now) {
             rlCorpusVersion = targetVersion;
             rlCorpusAt = Date.now();
         }
-        rlInFlightPromise = null;
+        if (rlInFlightPromise === build) rlInFlightPromise = null;
         return indexed;
     })();
 
-    return rlInFlightPromise;
+    rlInFlightPromise = build;
+    rlInFlightVersion = targetVersion;
+    return build;
 }
 
 function ensureBookmarksCorpus() {
