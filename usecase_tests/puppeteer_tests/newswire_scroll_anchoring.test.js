@@ -401,6 +401,45 @@ describe('Newswire Scroll Anchoring, Reduced Motion & Scoped Hover Scroll Cancel
         }
     }, 120000);
 
+    test('prefers-reduced-motion: reduce never overrides the SortableJS touch fallback ghost inline transform', async () => {
+        try {
+            await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+            await page.waitForFunction(
+                () => window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+                { timeout: 5000 }
+            );
+
+            const transforms = await page.evaluate(() => {
+                // Touch drags always use SortableJS fallback mode: the ghost is a cloneNode() of the
+                // dragged row that KEEPS .sortable-chosen, adds .sortable-fallback/.sortable-drag, and
+                // follows the finger via an inline `transform: matrix(...)`. The class lists below mirror
+                // ghosts observed during real touch drags. An `!important` transform rule matching the
+                // ghost freezes it in place while the finger moves.
+                const measure = (className) => {
+                    const el = document.createElement('div');
+                    el.className = className;
+                    el.style.cssText = 'position: fixed; top: 0; left: 0; pointer-events: none; transform: matrix(1, 0, 0, 1, 0, 100);';
+                    document.body.appendChild(el);
+                    const value = getComputedStyle(el).transform;
+                    el.remove();
+                    return value;
+                };
+                return {
+                    tabGhost: measure('tab-item active sortable-chosen sortable-fallback sortable-drag'),
+                    bookmarkGhost: measure('bookmark-item sortable-chosen sortable-fallback sortable-drag'),
+                    chosenRowInList: measure('tab-item sortable-chosen'),
+                };
+            });
+
+            expect(transforms.tabGhost).toBe('matrix(1, 0, 0, 1, 0, 100)');
+            expect(transforms.bookmarkGhost).toBe('matrix(1, 0, 0, 1, 0, 100)');
+            // The chosen row left in the list still drops its scale feedback under reduced motion.
+            expect(transforms.chosenRowInList).toBe('none');
+        } finally {
+            await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'no-preference' }]);
+        }
+    }, 30000);
+
     test('scrolling #newswire-list or prepending live newswire items preserves active tab hover tooltip, while scrolling document dismisses it', async () => {
         const extraTabIds = [];
         try {

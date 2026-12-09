@@ -3560,12 +3560,14 @@ mark.url-match {
     }
 
     /* Suppress spatial transforms (hover shifts, scale feedback, tooltip slide, chevron spin)
-       without stripping static positioning transforms (#clear-search-btn, #toast-container, chevrons). */
+       without stripping static positioning transforms (#clear-search-btn, #toast-container, chevrons).
+       The SortableJS touch fallback ghost is a clone that keeps .sortable-chosen and follows the
+       finger via an inline transform, so it must stay excluded or it freezes mid-drag. */
     .tab-item:hover,
     .tab-item.selected,
     .bookmark-tag-dot:hover,
     .hover-tooltip,
-    .sortable-chosen {
+    .sortable-chosen:not(.sortable-fallback) {
         transform: none !important;
     }
 
