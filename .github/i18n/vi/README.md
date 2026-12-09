@@ -54,6 +54,7 @@ Chúng tôi sử dụng quy trình làm việc **Phát triển dựa trên đặ
 Có hàng ngàn dấu trang? Không vấn đề gì!
 - **Kết xuất động**: Chuyển từ Cuộn ảo (Virtual Scrolling) sang cơ chế Kết xuất động hiệu quả, đảm bảo hiệu suất mượt mà với khả năng tương thích tốt hơn.
 - **Trải nghiệm mượt mà**: Điều hướng qua các thư viện dấu trang lớn một cách dễ dàng mà không bị giật lag.
+- **Cập nhật tăng dần**: Tab, Cửa sổ khác, dấu trang, danh sách đọc, lưu trữ và Bảng tin nhanh giờ chỉ cập nhật những hàng thực sự thay đổi thay vì dựng lại toàn bộ danh sách — phiên làm việc lớn vẫn mượt mà, và các cửa sổ bạn đã mở rộng trong Cửa sổ khác vẫn giữ nguyên khi cập nhật nền.
 
 ### 🪟 Quản lý đa cửa sổ
 - **Tổng quan cửa sổ**: Xem các tab từ tất cả các cửa sổ Chrome đang mở trực tiếp trong thanh bên, không chỉ cửa sổ hiện tại.

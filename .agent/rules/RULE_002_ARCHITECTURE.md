@@ -34,7 +34,7 @@ description: 專案架構不變式與模組地圖
 |---|---|
 | `modules/` 根層 | 單檔管理器：apiManager / stateManager / modalManager / dragDropManager / searchManager / searchHistoryStore / keyboardManager / aiManager / rssManager / readingListManager / icons / uiManager |
 | `modules/ui/` | 渲染與 UI 元件（tabRenderer、bookmarkRenderer、settingManager、settingsBridge、customThemeManager、backgroundImageManager、aiGrouperUI、aiCleanupUI、hoverSummarize*、contextMenu*、driveSyncBadge、searchHistoryUI、pinnedWindowBar…） |
-| `modules/ui/tab/` | 分頁事件監聽與 Split View 渲染 |
+| `modules/ui/tab/` | 分頁事件監聽、Split View 渲染與分頁更新排程（同幀合併） |
 | `modules/window/` | 釘選搜尋視窗與跨視窗整併：pinnedWindowLogic（純函式）/ pinnedWindowStore（session DI）/ pinnedWindowService（SW 原子協調） |
 | `modules/commandPalette/` | Spotlight 資料層：dataProvider / actions / nlSearch / panelBridge / searchContext |
 | `modules/spotlight/` | Spotlight 彈窗控制器 |

@@ -54,6 +54,7 @@ Para un ejemplo práctico del proceso de desarrollo, consulte el [Issue #30](htt
 ¿Tienes miles de marcadores? ¡No hay problema!
 - **Renderizado dinámico**: Cambiamos del desplazamiento virtual a un mecanismo de renderizado dinámico eficiente, garantizando un rendimiento fluido con una mejor compatibilidad.
 - **Experiencia fluida**: Navega por grandes bibliotecas de marcadores sin esfuerzo y sin retrasos.
+- **Actualizaciones incrementales**: Pestañas, Otras ventanas, marcadores, lista de lectura, archivo y Noticias en vivo solo actualizan las filas que realmente cambiaron en lugar de reconstruir listas completas: las sesiones grandes siguen fluidas y las ventanas que expandes en Otras ventanas permanecen abiertas durante las actualizaciones en segundo plano.
 
 ### 🪟 Gestión de varias ventanas
 - **Resumen de ventanas**: Visualiza las pestañas de todas las ventanas de Chrome abiertas directamente en la barra lateral, no solo de la ventana actual.

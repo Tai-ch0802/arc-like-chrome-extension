@@ -54,6 +54,7 @@ Ini adalah fitur kami yang paling kuat! Saat Anda membuka bookmark dari sidebar,
 Punya ribuan bookmark? Tidak masalah!
 - **Rendering Dinamis**: Beralih dari Virtual Scrolling ke mekanisme Rendering Dinamis yang efisien, memastikan performa mulus dengan kompatibilitas yang lebih baik.
 - **Pengalaman Mulus**: Navigasi melalui pustaka bookmark besar dengan mudah tanpa lag.
+- **Pembaruan Inkremental**: Tab, Jendela Lain, markah, daftar bacaan, arsip, dan Umpan Berita kini hanya memperbarui baris yang benar-benar berubah alih-alih membangun ulang seluruh daftar — sesi besar tetap responsif, dan jendela yang Anda bentangkan di Jendela Lain tetap terbuka saat pembaruan di latar belakang.
 
 ### 🪟 Manajemen Antar Jendela
 - **Ikhtisar Jendela**: Lihat tab dari semua jendela Chrome yang terbuka langsung di sidebar, bukan hanya jendela saat ini.

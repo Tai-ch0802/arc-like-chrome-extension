@@ -37,6 +37,7 @@ Chrome के native vertical tabs (2025) सिर्फ tabs को vertical �
 Have thousands of bookmarks? No problem!
 - **Dynamic Rendering**: Switched from Virtual Scrolling to an efficient Dynamic Rendering mechanism, ensuring smooth performance with better compatibility.
 - **Smooth Experience**: Navigate through large bookmark libraries effortlessly without lag.
+- **इंक्रीमेंटल अपडेट**: टैब, अन्य विंडो, बुकमार्क, पढ़ने की सूची, संग्रह और समाचार फ़ीड अब पूरी सूची दोबारा बनाने के बजाय केवल वही पंक्तियाँ अपडेट करते हैं जो वास्तव में बदली हैं — बड़े सत्रों में भी साइडबार तेज़ बना रहता है, और अन्य विंडो में खोली गई विंडो बैकग्राउंड अपडेट के दौरान खुली रहती हैं।
 
 ### 🪟 Cross-Window Management
 - **Window Overview**: View tabs from all open Chrome windows directly in the sidebar, not just the current one.

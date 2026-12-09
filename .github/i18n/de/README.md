@@ -54,6 +54,7 @@ Dies ist unser leistungsstärkstes Feature! Wenn Sie ein Lesezeichen in der Seit
 Tausende von Lesezeichen? Kein Problem!
 - **Dynamisches Rendering**: Umstellung von Virtual Scrolling auf einen effizienten Dynamic Rendering Mechanismus, der flüssige Performance bei besserer Kompatibilität bietet.
 - **Reibungslose Erfahrung**: Navigieren Sie mühelos und ohne Verzögerungen durch große Lesezeichen-Bibliotheken.
+- **Inkrementelle Updates**: Tabs, Andere Fenster, Lesezeichen, Leseliste, Archiv und News-Feed aktualisieren nur noch die Zeilen, die sich wirklich geändert haben, statt ganze Listen neu aufzubauen – auch große Sitzungen bleiben flüssig, und unter „Andere Fenster“ aufgeklappte Fenster bleiben bei Hintergrund-Updates geöffnet.
 
 ### 🪟 Fensterübergreifendes Management
 - **Fenster-Übersicht**: Zeigen Sie Tabs aus allen geöffneten Chrome-Fenstern direkt in der Seitenleiste an, nicht nur aus dem aktuellen.

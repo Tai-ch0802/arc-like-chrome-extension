@@ -37,6 +37,7 @@ Ini adalah fitur kami yang paling kuat! Saat Anda membuka bookmark dari bilah sa
 Have thousands of bookmarks? No problem!
 - **Dynamic Rendering**: Switched from Virtual Scrolling to an efficient Dynamic Rendering mechanism, ensuring smooth performance with better compatibility.
 - **Smooth Experience**: Navigate through large bookmark libraries effortlessly without lag.
+- **Pembaruan Inkremental**: Tab, Jendela Lain, markah, daftar bacaan, arsip, dan Umpan Berita kini hanya memperbarui baris yang benar-benar berubah alih-alih membangun ulang seluruh daftar — sesi besar tetap responsif, dan jendela yang Anda bentangkan di Jendela Lain tetap terbuka saat pembaruan di latar belakang.
 
 ### 🪟 Cross-Window Management
 - **Window Overview**: View tabs from all open Chrome windows directly in the sidebar, not just the current one.

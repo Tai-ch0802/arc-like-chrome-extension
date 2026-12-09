@@ -54,6 +54,7 @@ C'est notre fonctionnalité la plus puissante ! Lorsque vous ouvrez un signet de
 Des milliers de signets ? Aucun problème !
 - **Rendu dynamique** : Passage du défilement virtuel à un mécanisme de rendu dynamique efficace, garantissant une performance fluide avec une meilleure compatibilité.
 - **Expérience fluide** : Navigation sans effort dans de grandes bibliothèques de signets sans décalage.
+- **Mises à jour incrémentales** : Onglets, Autres fenêtres, favoris, liste de lecture, archives et fil d'actualités ne mettent plus à jour que les lignes réellement modifiées au lieu de reconstruire des listes entières — même les grosses sessions restent fluides, et les fenêtres que vous dépliez dans Autres fenêtres restent ouvertes lors des mises à jour en arrière-plan.
 
 ### 🪟 Gestion multi-fenêtres
 - **Aperçu des fenêtres** : Affichage des onglets de toutes les fenêtres Chrome ouvertes directement dans la barre latérale, pas seulement de la fenêtre actuelle.
