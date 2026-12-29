@@ -95,6 +95,27 @@ The OAuth `client_id` is **bound to the extension ID**. A mismatch produces a
 
 ---
 
+## 5a. Web application client (non-Chrome browsers)
+
+Browsers other than Google Chrome use the **Web application** client in
+`modules/sync/oauthConfig.js`. Its **Authorized redirect URIs** must contain both entries,
+character for character:
+
+| URI | Used by |
+|---|---|
+| `https://beoonblekmppafnjppedgpgfngghebji.chromiumapp.org/` | Dia, Edge, Brave, plain Chromium |
+| `https://sidebar-for-tabs-bookmarks.taislife.work/oauth/callback` | ungoogled-chromium and derivatives, which rewrite `chromiumapp.org` ([BASE-033](specs/fix/BASE-033_ungoogled-oauth-relay/SPEC.md)) |
+
+The second is a static page (`web/oauth/callback.html`) whose security depends on the response
+headers in `web/_headers`. Deploy it before releasing an extension build that uses it, and check:
+
+```bash
+curl -sI https://sidebar-for-tabs-bookmarks.taislife.work/oauth/callback | grep -i content-security-policy
+# must contain: sandbox allow-scripts
+```
+
+---
+
 ## 6. Privacy and Compliance Notes
 
 - `PRIVACY_POLICY.md` must disclose that the extension uploads workspace data to Google Drive
