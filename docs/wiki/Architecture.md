@@ -32,7 +32,7 @@ modules/
 │   │                  hoverSummarizeManager｜hoverTooltip｜bookmarkContextMenu
 │   │                  contextMenuManager｜driveSyncBadge｜otherWindowRenderer
 │   │                  searchHistoryUI｜pinnedWindowBar｜elements
-│   └── tab/           tabListeners｜splitViewRenderer
+│   └── tab/           tabListeners｜splitViewRenderer｜tabUpdateScheduler
 ├── window/            pinnedWindowLogic（純函式）｜pinnedWindowStore（session DI）｜pinnedWindowService（SW 原子協調）
 ├── commandPalette/    dataProvider｜actions｜nlSearch｜panelBridge｜searchContext
 ├── spotlight/         spotlightController

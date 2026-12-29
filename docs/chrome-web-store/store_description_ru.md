@@ -37,6 +37,7 @@
 Have thousands of bookmarks? No problem!
 - **Dynamic Rendering**: Switched from Virtual Scrolling to an efficient Dynamic Rendering mechanism, ensuring smooth performance with better compatibility.
 - **Smooth Experience**: Navigate through large bookmark libraries effortlessly without lag.
+- **Плавно даже при больших объёмах**: При обновлении боковая панель повторно использует существующие строки и обрабатывает только то, что действительно изменилось, — даже при множестве вкладок и закладок всё работает отзывчиво, а окна, развёрнутые в разделе «Другие окна», больше не сворачиваются при фоновых обновлениях.
 
 ### 🪟 Cross-Window Management
 - **Window Overview**: View tabs from all open Chrome windows directly in the sidebar, not just the current one.

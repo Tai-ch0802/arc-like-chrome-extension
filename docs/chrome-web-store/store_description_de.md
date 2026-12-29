@@ -37,6 +37,7 @@ Dies ist unser leistungsstärkstes Feature! Wenn Sie ein Lesezeichen aus der Sei
 Haben Sie Tausende von Lesezeichen? Kein Problem!
 - **Dynamisches Rendern**: Wechsel von virtuellem Scrollen zu einem effizienten dynamischen Rendering-Mechanismus für reibungslose Leistung und bessere Kompatibilität.
 - **Reibungsloses Erlebnis**: Navigieren Sie mühelos und ohne Verzögerung durch große Lesezeichenbibliotheken.
+- **Flüssig auch bei großen Sammlungen**: Updates der Seitenleiste verwenden vorhandene Zeilen weiter und bearbeiten nur, was sich tatsächlich geändert hat – auch viele Tabs und Lesezeichen bleiben reaktionsschnell, und unter „Andere Fenster“ aufgeklappte Fenster klappen bei Hintergrund-Updates nicht mehr zu.
 
 ### 🪟 Fensterübergreifende Verwaltung (Cross-Window Management)
 - **Fensterübersicht**: Sehen Sie Tabs aus allen geöffneten Chrome-Fenstern direkt in der Seitenleiste.

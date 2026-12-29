@@ -37,6 +37,7 @@ Este é o nosso recurso mais poderoso! Quando você abre um favorito na barra la
 Have thousands of bookmarks? No problem!
 - **Dynamic Rendering**: Switched from Virtual Scrolling to an efficient Dynamic Rendering mechanism, ensuring smooth performance with better compatibility.
 - **Smooth Experience**: Navigate through large bookmark libraries effortlessly without lag.
+- **Fluidez em grande escala**: As atualizações da barra lateral reaproveitam as linhas existentes e só mexem no que realmente mudou — grandes coleções de guias e favoritos continuam ágeis, e as janelas que você expande em Outras Janelas não se recolhem mais durante as atualizações em segundo plano.
 
 ### 🪟 Cross-Window Management
 - **Window Overview**: View tabs from all open Chrome windows directly in the sidebar, not just the current one.

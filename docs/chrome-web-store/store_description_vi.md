@@ -37,6 +37,7 @@ Chúng tôi đã hoàn toàn tái hiện lại Chrome, giới thiệu một bả
 Have thousands of bookmarks? No problem!
 - **Dynamic Rendering**: Switched from Virtual Scrolling to an efficient Dynamic Rendering mechanism, ensuring smooth performance with better compatibility.
 - **Smooth Experience**: Navigate through large bookmark libraries effortlessly without lag.
+- **Mượt mà cả khi dữ liệu lớn**: Khi cập nhật, thanh bên dùng lại các hàng sẵn có và chỉ xử lý phần thực sự thay đổi — bộ sưu tập tab và dấu trang lớn vẫn phản hồi nhanh, và các cửa sổ bạn đã mở rộng trong Cửa sổ khác không còn bị thu gọn khi cập nhật nền.
 
 ### 🪟 Cross-Window Management
 - **Window Overview**: View tabs from all open Chrome windows directly in the sidebar, not just the current one.
