@@ -25,7 +25,7 @@
 import { getStorage, setStorage, removeStorage, getManifest } from '../apiManager.js';
 import { getBrowserInfo } from '../utils/browserCapabilities.js';
 import { createWebAuthFlow } from './webAuthFlow.js';
-import { WEB_CLIENT_ID, USERINFO_EMAIL_SCOPE } from './oauthConfig.js';
+import { WEB_CLIENT_ID, USERINFO_EMAIL_SCOPE, OAUTH_RELAY } from './oauthConfig.js';
 
 const REVOKE_ENDPOINT = 'https://oauth2.googleapis.com/revoke';
 /** storage.local: 'chrome' | 'web' (absent until the first successful connect). */
@@ -198,6 +198,7 @@ function instance() {
                 fetchFn: (...args) => fetch(...args),
                 clientId: WEB_CLIENT_ID,
                 scopes: [...manifestScopes, USERINFO_EMAIL_SCOPE],
+                relay: OAUTH_RELAY,
             }),
         });
     }

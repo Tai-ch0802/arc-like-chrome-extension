@@ -77,7 +77,7 @@ Dia（Chromium 分支）的 UA 字串與 Chrome 完全相同，但 `chrome.tabs.
 
 分層：`syncLogic`（純函式：3-way 差異判定、rev-LWW 衝突解決、tombstone GC）→ `syncEngine`（DI 編排）→ `googleDriveProvider`（Drive v3 appDataFolder）→ `driveAuth`（auth facade）。設計要點：衝突輸家保留為 conflicted copy 不丟資料；未連線時整層 inert；詳見 `docs/google-drive-sync-setup.md`。
 
-**兩種 auth 模式（ISSUE-257）**：連結當下依 `navigator.userAgentData.brands` 判斷品牌並持久化 `driveAuthMode`。Google Chrome 走 `chrome.identity.getAuthToken`（瀏覽器帳號層）；其他 Chromium 品牌（Dia、Edge…）沒有這層，改走 `modules/sync/webAuthFlow.js` 的 `launchWebAuthFlow` implicit grant（Web application client，redirect 為商店版 id 的 `chromiumapp.org`；token 只存 local、靜默續期以 `prompt=none` + `login_hint`，失敗交給引擎寫 `needs-auth`）。Chrome 絕不落入 web 模式。`userinfo.email` scope 只在 Web 授權 URL 要求、不進 manifest（改 manifest scope 會讓既有 Chrome 使用者授權快取失效）。
+**兩種 auth 模式（ISSUE-257）**：連結當下依 `navigator.userAgentData.brands` 判斷品牌並持久化 `driveAuthMode`。Google Chrome 走 `chrome.identity.getAuthToken`（瀏覽器帳號層）；其他 Chromium 品牌（Dia、Edge…）沒有這層，改走 `modules/sync/webAuthFlow.js` 的 `launchWebAuthFlow` implicit grant（Web application client，redirect 為商店版 id 的 `chromiumapp.org`；token 只存 local、靜默續期以 `prompt=none` + `login_hint`，失敗交給引擎寫 `needs-auth`）。Chrome 絕不落入 web 模式。ungoogled-chromium 系會在編譯期把 `chromiumapp.org` 改寫成無法註冊的網域，此時 redirect 改走官網靜態中繼頁 `/oauth/callback`，再由該頁導向瀏覽器自己會攔截的網址（BASE-033）。`userinfo.email` scope 只在 Web 授權 URL 要求、不進 manifest（改 manifest scope 會讓既有 Chrome 使用者授權快取失效）。
 
 **偏好設定與閱讀清單**也各走一條與 RSS 同型的輕量路徑：`settings-sync.json`（`modules/prefs/prefsSync.js`，per-key LWW，「缺席 = 無主張」讓新裝置的預設值不會打敗真實設定）與 `reading-list-sync.json`（`modules/readingList/readingListSync.js` + `readingListSyncStore.js`；`chrome.readingList` 仍是本機資料源，SW 以 app 控制的 Lamport 側車與 tombstone 鏡像，echo 守衛避免引擎寫入被當成使用者編輯）。
 

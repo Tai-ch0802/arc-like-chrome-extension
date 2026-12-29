@@ -1,0 +1,14 @@
+# Cloudflare Pages response headers.
+#
+# /oauth/* receives Google access tokens in the URL fragment (BASE-033).
+# - `sandbox` without allow-same-origin gives the page an opaque origin, so
+#   scripts on the rest of this site (analytics, CDN) cannot read its URL.
+# - no-transform stops Cloudflare from injecting scripts into the page.
+/oauth/*
+  ! Cache-Control
+  Cache-Control: no-store, no-transform
+  Content-Security-Policy: sandbox allow-scripts; default-src 'none'; script-src 'sha256-gA1dVbwel3dAaXHrG2DeWUyJefxRdQQ8prXpvqpIGGc='; style-src 'sha256-QolIE5jtYWU64FuFNDZNR0fAMsvctf3hmeVFgwwo8NE='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  X-Robots-Tag: noindex

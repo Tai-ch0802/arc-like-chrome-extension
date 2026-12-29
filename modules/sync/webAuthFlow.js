@@ -16,6 +16,29 @@ export const WEB_AUTH_STORAGE_KEY = 'driveWebAuth';
 
 const DEFAULT_EXPIRES_IN_SEC = 3600;
 const MAX_EXPIRES_IN_SEC = 86400;
+/** Ceiling for a silent relay round trip (Google + relay page). */
+const RELAY_SILENT_TIMEOUT_MS = 15 * 1000;
+
+/**
+ * Decide which redirect_uri to send to Google. Browsers that keep
+ * `chromiumapp.org` use their native redirect; browsers that rewrite it need the
+ * relay page. Detection reads the browser's actual redirect URL rather than its
+ * brand, so a build that stops rewriting returns to the native path by itself.
+ * @param {string} nativeRedirectUri `identity.getRedirectURL()`
+ * @param {{substitutedHostSuffix:string, interceptedOrigin:string, redirectUri:string}} [relay]
+ * @returns {{redirectUri:string, viaRelay:boolean}}
+ * @throws {Error} when the relay is needed but this build's id is not its target
+ */
+export function resolveRedirect(nativeRedirectUri, relay) {
+    const native = new URL(nativeRedirectUri);
+    if (!relay || !native.hostname.endsWith(relay.substitutedHostSuffix)) {
+        return { redirectUri: nativeRedirectUri, viaRelay: false };
+    }
+    if (native.origin !== relay.interceptedOrigin) {
+        throw new Error('web-auth: relay is only available to the store extension id');
+    }
+    return { redirectUri: relay.redirectUri, viaRelay: true };
+}
 
 /**
  * Build the Google OAuth authorization URL (implicit grant).
@@ -81,13 +104,14 @@ export function parseRedirect(url, { expectedState, redirectOrigin }) {
 /**
  * Create a web auth flow controller with injected effects.
  * @param {object} deps
- * @param {{launchWebAuthFlow:(o:{url:string,interactive:boolean})=>Promise<string>, getRedirectURL:()=>string}} deps.identity
+ * @param {{launchWebAuthFlow:(o:{url:string,interactive:boolean,abortOnLoadForNonInteractive?:boolean,timeoutMsForNonInteractive?:number})=>Promise<string>, getRedirectURL:()=>string}} deps.identity
  * @param {{get:(k:string)=>Promise<any>, set:(k:string,v:any)=>Promise<void>, remove:(k:string)=>Promise<void>}} deps.storage
  * @param {()=>number} deps.now
  * @param {()=>string} deps.randomState
  * @param {(url:string, init?:object)=>Promise<{ok:boolean,status:number,json:()=>Promise<any>,text:()=>Promise<string>}>} deps.fetchFn
  * @param {string} deps.clientId
  * @param {string[]} deps.scopes
+ * @param {{substitutedHostSuffix:string, interceptedOrigin:string, redirectUri:string}} [deps.relay]
  * @param {number} [deps.silentRetryIntervalMs]
  * @param {number} [deps.expirySkewMs]
  */
@@ -99,6 +123,7 @@ export function createWebAuthFlow({
     fetchFn,
     clientId,
     scopes,
+    relay,
     silentRetryIntervalMs = 5 * 60 * 1000,
     expirySkewMs = 60 * 1000
 }) {
@@ -106,13 +131,21 @@ export function createWebAuthFlow({
 
     /** Run one launchWebAuthFlow round trip and return the parsed token. */
     async function authorize({ interactive, prompt, loginHint }) {
-        const redirectUri = identity.getRedirectURL();
+        const nativeRedirectUri = identity.getRedirectURL();
+        const { redirectUri, viaRelay } = resolveRedirect(nativeRedirectUri, relay);
         const state = randomState();
         const url = buildAuthUrl({ clientId, redirectUri, scopes, state, prompt, loginHint });
-        const finalUrl = await identity.launchWebAuthFlow({ url, interactive });
+        const details = { url, interactive };
+        if (viaRelay && !interactive) {
+            // The relay redirects from script; without this a silent flow is
+            // aborted if the page finishes loading before that navigation starts.
+            details.abortOnLoadForNonInteractive = false;
+            details.timeoutMsForNonInteractive = RELAY_SILENT_TIMEOUT_MS;
+        }
+        const finalUrl = await identity.launchWebAuthFlow(details);
         const { accessToken, expiresIn } = parseRedirect(finalUrl, {
             expectedState: state,
-            redirectOrigin: new URL(redirectUri).origin
+            redirectOrigin: new URL(nativeRedirectUri).origin
         });
         const expiresAt = expiresIn > 0 ? now() + expiresIn * 1000 - expirySkewMs : now();
         return { accessToken, expiresAt };

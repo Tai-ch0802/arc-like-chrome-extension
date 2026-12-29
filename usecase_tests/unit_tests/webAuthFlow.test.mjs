@@ -6,8 +6,10 @@ import {
     WEB_AUTH_STORAGE_KEY,
     buildAuthUrl,
     parseRedirect,
+    resolveRedirect,
     createWebAuthFlow
 } from '../../modules/sync/webAuthFlow.js';
+import { OAUTH_RELAY, STORE_EXTENSION_ID } from '../../modules/sync/oauthConfig.js';
 
 const ORIGIN = 'https://abc.chromiumapp.org';
 const REDIRECT = `${ORIGIN}/`;
@@ -358,5 +360,58 @@ describe('disconnect', () => {
         await flow.disconnect();
         expect(calls.fetch).toHaveLength(0);
         expect(store.has(WEB_AUTH_STORAGE_KEY)).toBe(false);
+    });
+});
+
+describe('relay for browsers that rewrite chromiumapp.org (BASE-033)', () => {
+    const SUBSTITUTED = `https://${STORE_EXTENSION_ID}.ch40m1umapp.qjz9zk/`;
+    const NATIVE = `https://${STORE_EXTENSION_ID}.chromiumapp.org/`;
+
+    function setupAt(redirect, { landOn = redirect } = {}) {
+        const launch = jest.fn(async ({ url }) =>
+            `${landOn}#access_token=tok&expires_in=3600&state=${param(url, 'state')}`);
+        return { launch, ...setup({ relay: OAUTH_RELAY, identity: { getRedirectURL: () => redirect, launchWebAuthFlow: launch } }) };
+    }
+
+    test('resolveRedirect: native unless the host was substituted', () => {
+        expect(resolveRedirect(NATIVE, OAUTH_RELAY)).toEqual({ redirectUri: NATIVE, viaRelay: false });
+        expect(resolveRedirect(SUBSTITUTED, OAUTH_RELAY)).toEqual({ redirectUri: OAUTH_RELAY.redirectUri, viaRelay: true });
+        expect(resolveRedirect(SUBSTITUTED, undefined)).toEqual({ redirectUri: SUBSTITUTED, viaRelay: false });
+    });
+
+    test('resolveRedirect: another extension id is refused instead of sending its token to the store id', () => {
+        expect(() => resolveRedirect('https://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.ch40m1umapp.qjz9zk/', OAUTH_RELAY))
+            .toThrow(/^web-auth: relay/);
+    });
+
+    test('interactive: Google gets the relay URI, the result is accepted from the intercepted origin', async () => {
+        const { flow, launch } = setupAt(SUBSTITUTED);
+        expect((await flow.connectInteractive()).accessToken).toBe('tok');
+        expect(param(launch.mock.calls[0][0].url, 'redirect_uri')).toBe(OAUTH_RELAY.redirectUri);
+    });
+
+    test('a result landing on the relay origin itself is rejected', async () => {
+        const { flow, store } = setupAt(SUBSTITUTED, { landOn: OAUTH_RELAY.redirectUri });
+        await expect(flow.connectInteractive()).rejects.toThrow('web-auth: unexpected redirect origin');
+        expect(rec(store)).toBeUndefined();
+    });
+
+    test('silent renew via relay survives page load and is time-boxed', async () => {
+        const { flow, launch, advance } = setupAt(SUBSTITUTED);
+        await flow.connectInteractive();
+        advance(3600 * 1000);
+        expect(await flow.getValidToken()).toBe('tok');
+        expect(launch.mock.calls[1][0]).toMatchObject({
+            interactive: false, abortOnLoadForNonInteractive: false, timeoutMsForNonInteractive: 15000
+        });
+    });
+
+    test('native path is unchanged', async () => {
+        const { flow, launch, advance } = setupAt(NATIVE);
+        await flow.connectInteractive();
+        advance(3600 * 1000);
+        await flow.getValidToken();
+        expect(param(launch.mock.calls[0][0].url, 'redirect_uri')).toBe(NATIVE);
+        expect(Object.keys(launch.mock.calls[1][0]).sort()).toEqual(['interactive', 'url']);
     });
 });

@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-gA1dVbwel3dAaXHrG2DeWUyJefxRdQQ8prXpvqpIGGc='; style-src 'sha256-QolIE5jtYWU64FuFNDZNR0fAMsvctf3hmeVFgwwo8NE='; base-uri 'none'; form-action 'none'">
+<title>Google sign-in | Sidebar for Tabs/Bookmarks</title>
+<!--
+  OAuth relay for browsers that rewrite chromiumapp.org (BASE-033).
+  This page can see an access token. Never add analytics, fonts, CDN scripts or
+  any other request here. Editing the inline script/style changes its CSP hash:
+  update it here AND in web/_headers (oauthRelayPage.test.mjs prints the value).
+-->
+<style>
+body{font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px;box-sizing:border-box;text-align:center;color:#1f2937;background:#fff}
+main{max-width:26rem;line-height:1.6}
+@media (prefers-color-scheme:dark){body{color:#e5e7eb;background:#111827}}
+</style>
+</head>
+<body>
+<main>
+<p>This page only hands a Google sign-in back to the Sidebar for Tabs/Bookmarks extension. If it stays open, close it and connect again from the extension's settings.</p>
+<p lang="zh-Hant">此頁面只負責把 Google 登入結果交回「Sidebar for Tabs/Bookmarks」擴充功能。若畫面停在這裡，請關閉視窗，再從擴充功能設定頁重新連結。</p>
+</main>
+<script>
+(function () {
+    // Fixed target: nothing in the URL can choose who receives the token.
+    var TARGET = 'https://beoonblekmppafnjppedgpgfngghebji.ch40m1umapp.qjz9zk/';
+    var KEYS = ['access_token', 'expires_in', 'state', 'error'];
+    var frag = new URLSearchParams(location.hash.slice(1));
+    var query = new URLSearchParams(location.search);
+    var out = new URLSearchParams();
+    KEYS.forEach(function (key) {
+        var value = frag.get(key);
+        // Google may report errors in the query; a token is only valid in the fragment.
+        if (value === null && key !== 'access_token') value = query.get(key);
+        if (value !== null) out.set(key, value);
+    });
+    if (!out.has('state') || !(out.has('access_token') || out.has('error'))) return;
+    // launchWebAuthFlow intercepts this navigation before any request is made.
+    // replace() also drops the token-bearing URL from this tab's history.
+    location.replace(TARGET + '#' + out.toString());
+})();
+</script>
+</body>
+</html>
