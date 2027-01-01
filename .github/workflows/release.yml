@@ -20,7 +20,7 @@ jobs:
         persist-credentials: false # 上傳走 gh + GH_TOKEN，不需要 git 憑證
 
     - name: Set up Node.js
-      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: '22' # Node.js 20 已於 2026-04-30 EOL
         # 發版不使用快取：被污染的 npm 快取會直接進到上架的 zip（cache poisoning）
